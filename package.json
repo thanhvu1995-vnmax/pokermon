@@ -1,6 +1,6 @@
 {
   "name": "pokermon-texas-holdem-2d",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Ứng dụng web game mô phỏng trò chơi Poker Texas Hold'em 2D chuyên nghiệp",
   "type": "module",
   "main": "server.js",
@@ -8,12 +8,17 @@
     "start": "node server.js",
     "dev": "node server.js"
   },
+  "dependencies": {
+    "mysql2": "^3.11.0"
+  },
   "keywords": [
     "poker",
     "texas-holdem",
     "web-game",
     "2d-simulation",
-    "card-game"
+    "card-game",
+    "mysql",
+    "aws-rds"
   ],
   "author": "POkermon Studio",
   "license": "MIT"

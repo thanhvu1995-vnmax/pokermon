@@ -182,6 +182,7 @@ icacls.exe "C:\Users\Avenger\IdeaProjects\POkermon\pokermon.pem" /inheritance:r
 
 
 ssh -i "pokermon.pem" ec2-user@ec2-47-129-14-109.ap-southeast-1.compute.amazonaws.com
+ssh -i "pokermon.pem" ubuntu@ec2-13-214-199-198.ap-southeast-1.compute.amazonaws.com
 ```
 
 Sau khi đã đăng nhập vào terminal của máy chủ EC2 (Ubuntu), thực hiện các lệnh Linux sau:
@@ -198,7 +199,13 @@ newgrp docker
 git clone <URL_REPO_CUA_BAN> pokermon
 cd pokermon
 
-# 4. Khởi chạy toàn bộ hệ thống bằng Docker Compose (App + Nginx)
+git clone https://github.com/thanhvu1995-vnmax/pokermon.git pokermon
+
+
+845090875966.dkr.ecr.ap-southeast-1.amazonaws.com/pokermon-web-game
+
+# 4. Khởi chạy toàn bộ hệ thống bằng Docker Compose (App + Nginx
+cd pokermon/
 docker-compose up -d --build
 
 # 5. Kiểm tra container hoạt động
@@ -227,6 +234,8 @@ sudo certbot --nginx -d your-poker-domain.com
 ```
 
 ---
+
+IP Tĩnh 13.215.138.117
 
 ## 6. Hướng Dẫn Triển Khai: Phương Án 3 (AWS App Runner)
 
@@ -455,9 +464,147 @@ aws apprunner start-deployment `
 
 ---
 
-## 7. Sổ Tay Vận Hành & Giám Sát (Operations Runbook)
+## 7. Triển Khai Cơ Sở Dữ Liệu MySQL Trên AWS Cloud (Amazon RDS for MySQL)
 
-### 7.1 Các Chỉ Số Giám Sát Then Chốt (Key Monitoring Metrics)
+Ứng dụng **POkermon** sử dụng MySQL 8.0 (adapter `db-mysql.js` với `mysql2/promise` connection pool và schema chuẩn tại [sql/schema.sql](file:///c:/Users/Avenger/IdeaProjects/POkermon/sql/schema.sql)) để lưu trữ bền vững:
+* Bảng `users`: Tài khoản, mật khẩu băm `scrypt` + salt riêng, avatar emoji (`utf8mb4`), số dư chips, thống kê ván thắng/thua & giải đấu.
+* Bảng `sessions`: Phiên đăng nhập có hạn sử dụng (SHA-256 token hash).
+* Bảng `tournaments` & `tournament_participants`: Lịch sử toàn bộ các giải đấu Tournament (52 lá & Short Deck 36 lá), nhà vô địch và bảng xếp hạng từng người chơi.
+
+> [!IMPORTANT]
+> **Nguyên tắc bảo mật mạng bắt buộc cho Amazon RDS:**
+> * **KHÔNG BAO GIỜ** bật `Publicly accessible = Yes` cho RDS trên Production.
+> * Đặt Amazon RDS trong **Private DB Subnets** (ít nhất 2 Availability Zones).
+> * Security Group của RDS (`sg-pokermon-rds`) chỉ mở cổng **`3306`** (Inbound TCP) từ **Security Group của ứng dụng** (`sg-pokermon-ecs` / `sg-pokermon-ec2` / `sg-pokermon-apprunner-vpc`).
+> * Bật mã hóa đường truyền **TLS/SSL** (`MYSQL_SSL=true`) và mã hóa ổ đĩa **Storage Encryption (AWS KMS)**.
+
+### Bước 7.1: Kiến Trúc Kết Nối Ứng Dụng $\leftrightarrow$ Amazon RDS for MySQL
+
+```mermaid
+flowchart LR
+    AppECS["ECS Fargate / EC2 / App Runner (VPC Connector)"] -->|"TCP 3306 (TLS/SSL)"| SG_RDS["Security Group: sg-pokermon-rds"]
+    SG_RDS --> RDS_Primary["Amazon RDS MySQL 8.0 Primary (Private Subnet AZ-a)"]
+    RDS_Primary -.->|"Synchronous Replication (Multi-AZ)"| RDS_Standby["Amazon RDS Standby (Private Subnet AZ-b)"]
+    AppECS -.->|"Fetch DB Credentials"| Secrets["AWS Secrets Manager"]
+```
+
+### Bước 7.2: Tạo DB Subnet Group & Security Group (AWS CLI)
+
+```bash
+export AWS_REGION="ap-southeast-1"
+export VPC_ID="vpc-xxxxxxxx"
+export SUBNET_PRIV_A="subnet-aaaaaaaa"
+export SUBNET_PRIV_B="subnet-bbbbbbbb"
+export APP_SG_ID="sg-appxxxxxxxx"   # Security Group của ECS Task / EC2 / App Runner VPC Connector
+
+# 1. Tạo DB Subnet Group trong 2 Private Subnets
+aws rds create-db-subnet-group \
+    --db-subnet-group-name pokermon-db-subnets \
+    --db-subnet-group-description "Private subnets for POkermon RDS MySQL" \
+    --subnet-ids $SUBNET_PRIV_A $SUBNET_PRIV_B \
+    --region $AWS_REGION
+
+# 2. Tạo Security Group cho RDS
+export RDS_SG_ID=$(aws ec2 create-security-group \
+    --group-name sg-pokermon-rds \
+    --description "Allow MySQL 3306 only from POkermon App SG" \
+    --vpc-id $VPC_ID \
+    --query 'GroupId' --output text \
+    --region $AWS_REGION)
+
+# 3. Chỉ cho phép cổng 3306 từ Security Group của App
+aws ec2 authorize-security-group-ingress \
+    --group-id $RDS_SG_ID \
+    --protocol tcp \
+    --port 3306 \
+    --source-group $APP_SG_ID \
+    --region $AWS_REGION
+```
+
+### Bước 7.3: Khởi Tạo Amazon RDS for MySQL 8.0
+
+```bash
+# Khởi tạo RDS MySQL 8.0 (db.t4g.micro tiết kiệm cho MVP/Staging; đổi thành db.t4g.medium + --multi-az cho Production)
+aws rds create-db-instance \
+    --db-instance-identifier pokermon-mysql-prod \
+    --db-instance-class db.t4g.micro \
+    --engine mysql \
+    --engine-version 8.0 \
+    --master-username pokermon_admin \
+    --master-user-password "<MAT_KHAU_MANH_TOI_THIEU_16_KY_TU>" \
+    --db-name pokermon \
+    --allocated-storage 20 \
+    --max-allocated-storage 100 \
+    --storage-type gp3 \
+    --storage-encrypted \
+    --db-subnet-group-name pokermon-db-subnets \
+    --vpc-security-group-ids $RDS_SG_ID \
+    --no-publicly-accessible \
+    --backup-retention-period 7 \
+    --deletion-protection \
+    --region $AWS_REGION
+
+# Chờ RDS sẵn sàng và lấy Endpoint
+aws rds wait db-instance-available --db-instance-identifier pokermon-mysql-prod --region $AWS_REGION
+export RDS_ENDPOINT=$(aws rds describe-db-instances \
+    --db-instance-identifier pokermon-mysql-prod \
+    --query 'DBInstances[0].Endpoint.Address' --output text \
+    --region $AWS_REGION)
+echo "RDS Endpoint: $RDS_ENDPOINT"
+```
+
+### Bước 7.4: Lưu Mật Khẩu DB An Toàn Với AWS Secrets Manager
+
+Không hardcode mật khẩu DB trong mã nguồn hay GitHub Actions. Hãy lưu vào **AWS Secrets Manager**:
+
+```bash
+aws secretsmanager create-secret \
+    --name pokermon/prod/mysql \
+    --description "MySQL credentials for POkermon App" \
+    --secret-string "{\"MYSQL_HOST\":\"$RDS_ENDPOINT\",\"MYSQL_PORT\":\"3306\",\"MYSQL_DATABASE\":\"pokermon\",\"MYSQL_USER\":\"pokermon_admin\",\"MYSQL_PASSWORD\":\"<MAT_KHAU_MANH>\"}" \
+    --region $AWS_REGION
+```
+
+### Bước 7.5: Khởi Tạo Schema & Cấu Hình Biến Môi Trường Cho Ứng Dụng
+
+Khi container **POkermon** khởi động với các biến môi trường bên dưới, [db-mysql.js](file:///c:/Users/Avenger/IdeaProjects/POkermon/db-mysql.js) sẽ **tự động tạo đầy đủ 4 bảng** (`CREATE TABLE IF NOT EXISTS ...`). Bạn cũng có thể chạy thủ công [sql/schema.sql](file:///c:/Users/Avenger/IdeaProjects/POkermon/sql/schema.sql) từ Bastion Host / EC2 trong cùng VPC:
+
+```bash
+mysql -h $RDS_ENDPOINT -P 3306 -u pokermon_admin -p pokermon < sql/schema.sql
+```
+
+**Bảng biến môi trường kết nối MySQL (áp dụng cho ECS Fargate, EC2 và App Runner):**
+
+| Biến môi trường | Giá trị mẫu | Mô tả |
+| :--- | :--- | :--- |
+| `DB_DRIVER` | `mysql` | Kích hoạt adapter MySQL thay cho SQLite cục bộ |
+| `MYSQL_HOST` | `pokermon-mysql-prod.xxxx.ap-southeast-1.rds.amazonaws.com` | Endpoint của Amazon RDS |
+| `MYSQL_PORT` | `3306` | Cổng MySQL |
+| `MYSQL_DATABASE` | `pokermon` | Tên database (charset `utf8mb4`) |
+| `MYSQL_USER` | `pokermon_admin` | Tài khoản DB |
+| `MYSQL_PASSWORD` | *(lấy từ AWS Secrets Manager)* | Mật khẩu DB |
+| `MYSQL_SSL` | `true` | Bật mã hóa kết nối TLS/SSL tới AWS RDS |
+| `MYSQL_POOL_SIZE` | `10` | Số lượng connection pool tối đa mỗi container |
+
+#### Kết nối theo từng phương án triển khai:
+* **Phương án 1 (ECS Fargate):** Khai báo biến `MYSQL_*` trong `environment` và trỏ `MYSQL_PASSWORD` qua trường `secrets` (ARN của Secrets Manager) trong `.aws/task-definition.json`. Đảm bảo `ecsTaskExecutionRole` có quyền `secretsmanager:GetSecretValue`.
+* **Phương án 2 (Single EC2 với Docker Compose):** File [docker-compose.yml](file:///c:/Users/Avenger/IdeaProjects/POkermon/docker-compose.yml) đã tích hợp sẵn container `mysql:8.0` kèm volume `mysql_data` để chạy trọn gói trên 1 máy chủ; nếu muốn trỏ EC2 sang Amazon RDS, chỉ cần sửa `MYSQL_HOST` thành `$RDS_ENDPOINT` và bật `MYSQL_SSL=true`.
+* **Phương án 3 (AWS App Runner):** Vì RDS nằm trong Private Subnet, vào tab **Networking** của App Runner $\to$ chọn **Custom VPC** $\to$ tạo **VPC Connector** gắn vào cùng VPC, Private Subnets và `APP_SG_ID` đã được mở cổng 3306 ở Bước 7.2.
+
+### Bước 7.6: Kiểm Tra & Vận Hành Amazon RDS
+* **Kiểm tra ứng dụng đã kết nối MySQL thành công:**
+  ```bash
+  curl https://<DOMAIN_CUA_BAN>/health
+  # Kết quả mong đợi: {"status":"ok","dbDriver":"mysql","uptime":...}
+  ```
+* **Sao lưu & Khôi phục (Backup & PITR):** Automated Backups (7–35 ngày) cho phép khôi phục dữ liệu về bất kỳ giây nào (Point-in-Time Recovery) khi có sự cố xóa nhầm dữ liệu.
+* **Giám sát CloudWatch cho RDS:** Thiết lập cảnh báo cho `CPUUtilization > 80%`, `FreeStorageSpace < 20%`, `DatabaseConnections` tiệm cận `max_connections` (nếu scale nhiều ECS Task, cân nhắc bật **Amazon RDS Proxy** để gom connection pool).
+
+---
+
+## 8. Sổ Tay Vận Hành & Giám Sát (Operations Runbook)
+
+### 8.1 Các Chỉ Số Giám Sát Then Chốt (Key Monitoring Metrics)
 
 DevOps cần thiết lập Dashboard và Alarms trên Amazon CloudWatch với các chỉ số sau:
 
@@ -469,7 +616,7 @@ DevOps cần thiết lập Dashboard và Alarms trên Amazon CloudWatch với c�
 | **MemoryUtilization** | ECS / EC2 | `> 85%` trong 5 phút | Nguy cơ OOM (Out Of Memory). Xem xét memory leak trong phòng chơi. |
 | **ActiveConnectionCount** | ALB | Đột biến bất thường | Kiểm tra tấn công DDoS hoặc bot spam phòng chơi. |
 
-### 7.2 Truy Vết & Quản Lý Logs (Log Aggregation)
+### 8.2 Truy Vết & Quản Lý Logs (Log Aggregation)
 
 * **Truy vấn lỗi trên CloudWatch Logs Insights:**
   ```sql
@@ -485,7 +632,7 @@ DevOps cần thiết lập Dashboard và Alarms trên Amazon CloudWatch với c�
 
 ---
 
-## 8. Khắc Phục Sự Cố Thường Gặp (Troubleshooting Guide)
+## 9. Khắc Phục Sự Cố Thường Gặp (Troubleshooting Guide)
 
 ### Sự cố 1: Người chơi không nhận được bài / Lượt đánh bị trễ (SSE Buffering)
 * **Triệu chứng:** Người chơi phải tải lại trang (F5) mới thấy lượt cược hoặc bài đổi.
@@ -522,7 +669,11 @@ DevOps cần thiết lập Dashboard và Alarms trên Amazon CloudWatch với c�
 
 ---
 
-## 9. Checklist Sẵn Sàng Go-Live (DevOps Checklist)
+## 10. Checklist Sẵn Sàng Go-Live (DevOps Checklist)
+
+- [ ] Khởi tạo Amazon RDS for MySQL 8.0 trong Private Subnet (tắt Public Access, bật Storage Encryption & Automated Backups).
+- [ ] Lưu thông tin đăng nhập MySQL vào AWS Secrets Manager và bật `MYSQL_SSL=true`.
+- [ ] Kiểm tra `/health` trả về `"status":"ok"` và `"dbDriver":"mysql"`.
 
 - [ ] Cấu hình Domain trỏ về ALB qua Route 53 Alias Record (`A` record).
 - [ ] Kích hoạt SSL/TLS qua AWS Certificate Manager (ACM) và tự động chuyển hướng HTTP $\to$ HTTPS.

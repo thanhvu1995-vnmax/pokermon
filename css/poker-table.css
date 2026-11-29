@@ -412,21 +412,18 @@
 .card-corner {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
+  padding: 2px 0 0 3px;
   line-height: 1;
-}
-
-.card-rank {
-  font-size: 0.88rem;
-  font-weight: 900;
-}
-
-.card-suit-mini {
-  font-size: 0.7rem;
 }
 
 .card-corner.bottom-right {
   transform: rotate(180deg);
+}
+
+.card-rank {
+  font-size: 0.94rem;
+  font-weight: 900;
 }
 
 .card-center-suit {
@@ -434,8 +431,120 @@
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  font-size: 1.45rem;
+  font-size: 2.1rem;
   line-height: 1;
+}
+
+/* Pre-hand Dealing Card Flying Animation */
+.deal-anim-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 42;
+  overflow: visible;
+}
+
+.flying-deal-card {
+  position: absolute;
+  width: 44px;
+  height: 62px;
+  border-radius: 6px;
+  background: linear-gradient(135deg, #1e3a8a 0%, #1e1b4b 100%);
+  border: 2px solid #fff;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.65);
+  left: var(--from-x);
+  top: var(--from-y);
+  transform: translate(-50%, -50%) scale(0.75) rotate(-18deg);
+  opacity: 0;
+  animation: flyDealCard 0.36s cubic-bezier(0.22, 0.85, 0.36, 1) forwards;
+}
+
+.flying-deal-card::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.12) 0, rgba(255, 255, 255, 0.12) 4px, transparent 0, transparent 8px);
+}
+
+@keyframes flyDealCard {
+  0% {
+    left: var(--from-x);
+    top: var(--from-y);
+    transform: translate(-50%, -50%) scale(0.7) rotate(-25deg);
+    opacity: 0.95;
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    left: var(--to-x);
+    top: var(--to-y);
+    transform: translate(-50%, -50%) scale(1) rotate(var(--end-rot, 6deg));
+    opacity: 0;
+  }
+}
+
+.flying-board-card {
+  width: 58px;
+  height: 82px;
+  animation-duration: 0.28s;
+}
+
+.hole-card-wrap {
+  display: inline-flex;
+}
+
+.hole-card-wrap[data-card-slot="1"] {
+  margin-left: -22px;
+}
+
+.seat-pos-0 .hole-card-wrap[data-card-slot="1"] {
+  margin-left: -24px;
+}
+
+.table-11-max .hole-card-wrap[data-card-slot="1"] {
+  margin-left: -18px;
+}
+
+.table-screen[data-layout="portrait"] .hole-card-wrap[data-card-slot="1"] {
+  margin-left: -14px;
+}
+
+.seat-cards-fan .card-tilt-1 {
+  margin-left: 0 !important;
+}
+
+.card-pending-deal {
+  opacity: 0 !important;
+  visibility: hidden;
+}
+
+.card-dealt-reveal {
+  animation: holeCardPop 0.26s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.card-slot.card-flip-open {
+  animation: boardCardFlip 0.34s cubic-bezier(0.22, 0.85, 0.36, 1);
+}
+
+@keyframes boardCardFlip {
+  0% { transform: perspective(400px) rotateY(90deg) scale(0.85); opacity: 0.2; }
+  100% { transform: perspective(400px) rotateY(0deg) scale(1); opacity: 1; }
+}
+
+.seat-cards-fan.cards-just-dealt .poker-card {
+  animation: holeCardPop 0.32s cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+}
+
+.seat-cards-fan.cards-just-dealt .card-tilt-1 {
+  animation-delay: 0.09s;
+}
+
+@keyframes holeCardPop {
+  0% { opacity: 0; transform: scale(0.55) translateY(-12px); }
+  100% { opacity: 1; }
 }
 
 /* Card Back Pattern */
@@ -471,6 +580,31 @@
   pointer-events: auto;
   transform: translate(-50%, -50%);
   transition: all 0.2s ease;
+  z-index: 10;
+}
+
+/* Ghế & bài của người chơi chính luôn nằm trên cùng, không bị che bởi ghế khác (đặc biệt trên mobile) */
+.player-seat.seat-user {
+  z-index: 38;
+}
+
+.player-seat.seat-user .seat-cards-fan {
+  position: relative;
+  z-index: 45;
+}
+
+.player-seat.seat-user .seat-cards-fan .poker-card {
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(251, 191, 36, 0.35);
+}
+
+/* Làm mờ lá bài của các người chơi khác trên bàn để nổi bật bài người chơi chính & bài chung */
+.player-seat:not(.seat-user) .seat-cards-fan .card-back {
+  opacity: 0.42;
+  filter: blur(0.8px) brightness(0.78);
+}
+
+.player-seat:not(.seat-user) .seat-cards-fan .card-front {
+  opacity: 0.85;
 }
 
 /* 11 Seats Orbital Distribution (Mathematically Balanced) */
@@ -682,21 +816,21 @@
   color: var(--gold-primary);
 }
 
-/* Role Badges (D, SB, BB) */
+/* Role Badges (D, SB, BB) anchored to bottom-left of avatar so they never overlap hole cards */
 .seat-badge {
   position: absolute;
-  top: -4px;
-  left: 4px;
-  width: 20px;
-  height: 20px;
+  bottom: -2px;
+  left: -10px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.68rem;
+  font-size: 0.65rem;
   font-weight: 900;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
-  z-index: 10;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
+  z-index: 12;
 }
 
 .badge-dealer {

@@ -19,6 +19,7 @@ import { fileURLToPath } from 'url';
 
 import { TexasHoldemGame, STAGES } from './js/poker-engine/game.js';
 import { BOT_PERSONALITIES } from './js/poker-engine/bot.js';
+import * as db from './db.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,6 +27,8 @@ const PORT = process.env.PORT || 3000;
 
 // ---------- Cấu hình ----------
 const MAX_BODY_BYTES = 16 * 1024;
+const BODY_READ_TIMEOUT_MS = 10 * 1000;        // tránh kết nối POST treo đọc body vô hạn
+const MAX_SSE_BUFFER_BYTES = 64 * 1024;        // ngắt client SSE bị nghẽn/half-open tránh tràn RAM
 const MAX_ROOMS = 60;
 const MAX_TRACKED_USERS = 50000;
 const RECONNECT_GRACE_MS = 20 * 1000;          // chờ F5 / mất mạng ngắn trước khi coi là rời bàn
@@ -33,7 +36,86 @@ const CUSTOM_ROOM_IDLE_MS = 10 * 60 * 1000;    // bàn tuỳ chọn bỏ trống
 const KICK_BAN_MS = 10 * 60 * 1000;            // người bị kick không vào lại ngay được
 const CHAT_MIN_INTERVAL_MS = 800;
 const REBUY_AMOUNT = 10000;
+const LOGIN_LOCKOUT_MS = 5000;                 // Chặn 5 giây khi nhập sai mật khẩu
+const CAPTCHA_TTL_MS = 5 * 60 * 1000;          // Mã CAPTCHA hết hạn sau 5 phút
 const ACTIVE_STAGES = new Set([STAGES.DEALING, STAGES.PREFLOP, STAGES.FLOP, STAGES.TURN, STAGES.RIVER]);
+
+// ---------- CAPTCHA & Login Brute-Force Protection ----------
+const captchaStore = new Map(); // captchaId -> { answer, expiresAt }
+const loginLockouts = new Map(); // key (ip|username) -> lockedUntil timestamp
+
+function generateCaptcha() {
+  const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let answer = '';
+  for (let i = 0; i < 5; i++) {
+    answer += chars[crypto.randomInt(0, chars.length)];
+  }
+  const captchaId = crypto.randomBytes(12).toString('hex');
+  const now = Date.now();
+  if (captchaStore.size > 5000) {
+    for (const [k, v] of captchaStore.entries()) {
+      if (v.expiresAt < now) captchaStore.delete(k);
+    }
+  }
+  captchaStore.set(captchaId, { answer, expiresAt: now + CAPTCHA_TTL_MS });
+
+  // Tạo ảnh SVG CAPTCHA có nhiễu & góc xoay ngẫu nhiên
+  const colors = ['#fbbf24', '#38bdf8', '#34d399', '#f472b6', '#f8fafc'];
+  let lines = '';
+  for (let i = 0; i < 5; i++) {
+    const x1 = crypto.randomInt(0, 160), y1 = crypto.randomInt(0, 48);
+    const x2 = crypto.randomInt(0, 160), y2 = crypto.randomInt(0, 48);
+    const col = colors[crypto.randomInt(0, colors.length)];
+    lines += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-opacity="0.35" stroke-width="1.5"/>`;
+  }
+  let letters = '';
+  for (let i = 0; i < answer.length; i++) {
+    const x = 18 + i * 28 + crypto.randomInt(-3, 4);
+    const y = 32 + crypto.randomInt(-4, 5);
+    const rot = crypto.randomInt(-18, 19);
+    const col = colors[crypto.randomInt(0, colors.length)];
+    letters += `<text x="${x}" y="${y}" fill="${col}" font-family="monospace, sans-serif" font-size="24" font-weight="900" transform="rotate(${rot} ${x} ${y})">${answer[i]}</text>`;
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="48" viewBox="0 0 160 48"><rect width="160" height="48" rx="8" fill="#0f172a"/>${lines}${letters}</svg>`;
+  const imageDataUrl = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+  return { captchaId, imageDataUrl };
+}
+
+function verifyCaptcha(captchaId, code) {
+  if (!captchaId || !code) return false;
+  const entry = captchaStore.get(String(captchaId));
+  captchaStore.delete(String(captchaId)); // Single-use
+  if (!entry || entry.expiresAt < Date.now()) return false;
+  return entry.answer === String(code).trim().toUpperCase();
+}
+
+function getClientIp(req) {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function checkLoginLockout(ip, username) {
+  const now = Date.now();
+  const keys = [`ip:${ip}`, username ? `u:${username.toLowerCase()}` : null].filter(Boolean);
+  let maxWait = 0;
+  for (const k of keys) {
+    const until = loginLockouts.get(k);
+    if (until && until > now) {
+      maxWait = Math.max(maxWait, until - now);
+    } else if (until) {
+      loginLockouts.delete(k);
+    }
+  }
+  return maxWait > 0 ? Math.ceil(maxWait / 1000) : 0;
+}
+
+function triggerLoginLockout(ip, username) {
+  const until = Date.now() + LOGIN_LOCKOUT_MS;
+  loginLockouts.set(`ip:${ip}`, until);
+  if (username) loginLockouts.set(`u:${username.toLowerCase()}`, until);
+  return Math.ceil(LOGIN_LOCKOUT_MS / 1000);
+}
 
 // ---------- Static files (whitelist) ----------
 const MIME_TYPES = {
@@ -92,32 +174,45 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-/** Đọc JSON body có giới hạn kích thước. Trả về null nếu quá lớn. */
+/** Đọc JSON body có giới hạn kích thước & timeout. Trả về null nếu quá lớn hoặc lỗi/timeout. */
 function parseJsonBody(req) {
   return new Promise((resolve) => {
     let size = 0;
     const chunks = [];
-    let aborted = false;
+    let settled = false;
+
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      resolve(value);
+    };
+
+    const timeoutId = setTimeout(() => {
+      finish(null);
+      req.destroy();
+    }, BODY_READ_TIMEOUT_MS);
+
     req.on('data', (chunk) => {
-      if (aborted) return;
+      if (settled) return;
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
-        aborted = true;
-        resolve(null);
+        finish(null);
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
-      if (aborted) return;
+      if (settled) return;
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+        finish(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
       } catch (e) {
-        resolve({});
+        finish({});
       }
     });
-    req.on('error', () => resolve(null));
+    req.on('error', () => finish(null));
+    req.on('aborted', () => finish(null));
   });
 }
 
@@ -225,18 +320,58 @@ class PokerRoom {
       });
     });
     this.game.on('onTimerTick', (tick) => this.broadcast('TIMER_TICK', tick));
-    this.game.on('onHandEnd', (result) => this.broadcast('HAND_END', serializeHandEnd(result)));
+    this.game.on('onHandEnd', async (result) => {
+      // Lưu thống kê ván đấu & số chip cash game vào Database (MySQL / SQLite)
+      try {
+        const winnersById = new Map();
+        for (const w of (result.winners || [])) {
+          if (w.player && w.player.id) {
+            winnersById.set(w.player.id, w);
+          }
+        }
+        for (const seat of this.game.seats) {
+          if (!seat || seat.isBot) continue;
+          const win = winnersById.get(seat.id);
+          await db.recordHandOutcome({
+            userId: seat.id,
+            won: !!win,
+            winAmount: win ? win.amount : 0,
+            handName: win && win.handResult && win.handResult.type ? win.handResult.type.nameVi : ''
+          });
+          if (!this.isTournament) {
+            await db.updateUserChips(seat.id, seat.chips);
+          }
+        }
+      } catch (e) {
+        console.error('DB hand persist error:', e);
+      }
+      this.broadcast('HAND_END', serializeHandEnd(result));
+    });
     this.game.on('onLog', (log) => this.broadcast('LOG', log));
     this.game.on('onBlindLevelUp', (data) => this.broadcast('BLIND_LEVEL_UP', data));
-    this.game.on('onTournamentEnd', (data) => this.broadcast('TOURNAMENT_END', data));
+    this.game.on('onTournamentEnd', async (data) => {
+      try {
+        const tournamentId = await db.saveTournamentResult({ ...data, roomId: this.id });
+        this.broadcast('TOURNAMENT_END', { ...data, tournamentId });
+      } catch (e) {
+        console.error('DB tournament persist error:', e);
+        this.broadcast('TOURNAMENT_END', data);
+      }
+    });
   }
 
   writeTo(userId, client, type, payload) {
     const res = client.res;
     if (res.writableEnded || res.destroyed) return;
+    // Kiểm tra backpressure: nếu buffer ghi của socket phình quá giới hạn (client mất mạng/half-open) -> ngắt ngay tránh tràn RAM
+    if (res.writableLength > MAX_SSE_BUFFER_BYTES) {
+      try { res.destroy(); } catch (e) { /* ignore */ }
+      return;
+    }
     try {
       res.write(`data: ${JSON.stringify({ type, payload })}\n\n`);
     } catch (e) {
+      try { res.destroy(); } catch (_) { /* ignore */ }
       this.clients.delete(userId);
     }
   }
@@ -490,6 +625,7 @@ class PokerRoom {
     if (!p) return false;
     if (ACTIVE_STAGES.has(this.game.stage) && !p.isFolded) return false;
     p.chips += REBUY_AMOUNT;
+    db.updateUserChips(userId, p.chips).catch(() => {});
     this.game.log(`${p.name} đã nạp thêm $${REBUY_AMOUNT.toLocaleString()} chips!`, 'win');
     this.broadcastState();
     return true;
@@ -525,14 +661,21 @@ class RoomManager {
    * Xác thực người chơi: userId chỉ là định danh công khai, token là bí mật phía client.
    * Lần đầu thấy userId nào thì gắn token đó; về sau phải trùng khớp.
    */
-  authenticate(userId, token) {
+  async authenticate(userId, token) {
     if (typeof userId !== 'string' || typeof token !== 'string') return false;
     if (userId.length < 3 || userId.length > 64 || token.length < 16 || token.length > 128) return false;
+
+    // Ưu tiên xác thực session trong Database (MySQL / SQLite)
+    if (await db.verifySession(userId, token)) return true;
 
     const digest = sha(token);
     const bound = this.userTokens.get(userId);
     if (!bound) {
-      if (this.userTokens.size >= MAX_TRACKED_USERS) return false;
+      if (this.userTokens.size >= MAX_TRACKED_USERS) {
+        // Xoá bớt token cũ nhất thay vì khoá cứng người chơi mới vĩnh viễn
+        const oldestKey = this.userTokens.keys().next().value;
+        if (oldestKey !== undefined) this.userTokens.delete(oldestKey);
+      }
       this.userTokens.set(userId, digest);
       return true;
     }
@@ -591,6 +734,10 @@ class RoomManager {
   cleanupIdleRooms() {
     const now = Date.now();
     for (const [id, room] of this.rooms.entries()) {
+      // Dọn các mục cấm đã hết hạn
+      for (const [bannedId, until] of room.banned.entries()) {
+        if (until < now) room.banned.delete(bannedId);
+      }
       if (room.isCustomRoom && room.clients.size === 0 && now - room.lastActivity > CUSTOM_ROOM_IDLE_MS) {
         room.destroy();
         this.rooms.delete(id);
@@ -671,7 +818,14 @@ function serveStatic(rawUrl, res) {
       'Cache-Control': 'no-cache',
       ...SECURITY_HEADERS
     });
-    fs.createReadStream(filePath).pipe(res);
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => {
+      if (!res.writableEnded) res.destroy();
+    });
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    stream.pipe(res);
   });
 }
 
@@ -679,13 +833,167 @@ function serveStatic(rawUrl, res) {
  * Main HTTP Server
  */
 const server = http.createServer(async (req, res) => {
-  const [rawUrl, queryString] = req.url.split('?');
+  try {
+  const [rawUrl, queryString] = (req.url || '/').split('?');
   const params = new URLSearchParams(queryString || '');
 
   // Health check cho ALB / ECS / App Runner
   if (req.method === 'GET' && (rawUrl === '/health' || rawUrl === '/api/health')) {
-    sendJson(res, 200, { status: 'ok', uptime: process.uptime(), timestamp: Date.now(), ...roomManager.getStats() });
+    sendJson(res, 200, { status: 'ok', dbDriver: db.DB_ACTIVE_DRIVER, uptime: process.uptime(), timestamp: Date.now(), ...roomManager.getStats() });
     return;
+  }
+
+  // ==========================================
+  // AUTH, USER PROFILE, LEADERBOARD & TOURNAMENT HISTORY (MySQL / SQLite)
+  // ==========================================
+
+  // GET /api/auth/captcha - Sinh mã CAPTCHA mới cho đăng nhập
+  if (req.method === 'GET' && rawUrl === '/api/auth/captcha') {
+    return sendJson(res, 200, { success: true, ...generateCaptcha() });
+  }
+
+  // POST /api/auth/register (Yêu cầu mã mời do Admin cấp)
+  if (req.method === 'POST' && rawUrl === '/api/auth/register') {
+    const data = await parseJsonBody(req);
+    if (data === null) return sendJson(res, 413, { success: false, reason: 'Dữ liệu quá lớn.' });
+    const result = await db.registerUser({
+      username: cleanText(data.username, 18),
+      password: data.password,
+      avatar: cleanText(data.avatar, 12) || '🤠',
+      inviteCode: cleanText(data.inviteCode, 32)
+    });
+    return sendJson(res, result.success ? 200 : 400, result);
+  }
+
+  // POST /api/auth/login (Yêu cầu CAPTCHA + chặn 5 giây nếu nhập sai mật khẩu)
+  if (req.method === 'POST' && rawUrl === '/api/auth/login') {
+    const data = await parseJsonBody(req);
+    if (data === null) return sendJson(res, 413, { success: false, reason: 'Dữ liệu quá lớn.' });
+    const ip = getClientIp(req);
+    const uname = cleanText(data.username, 18);
+
+    // 1. Kiểm tra khóa 5 giây do vừa nhập sai mật khẩu
+    const waitSec = checkLoginLockout(ip, uname);
+    if (waitSec > 0) {
+      return sendJson(res, 429, {
+        success: false,
+        retryAfterSec: waitSec,
+        reason: `Bạn vừa nhập sai mật khẩu. Vui lòng thử lại sau ${waitSec} giây.`
+      });
+    }
+
+    // 2. Kiểm tra mã CAPTCHA tự sinh
+    if (!verifyCaptcha(data.captchaId, data.captchaCode)) {
+      return sendJson(res, 400, {
+        success: false,
+        captchaInvalid: true,
+        reason: 'Mã CAPTCHA không chính xác hoặc đã hết hạn. Vui lòng nhập mã mới!'
+      });
+    }
+
+    // 3. Kiểm tra tài khoản & mật khẩu
+    const result = await db.loginUser({
+      username: uname,
+      password: data.password
+    });
+    if (!result.success) {
+      const retryAfterSec = triggerLoginLockout(ip, uname);
+      return sendJson(res, 401, {
+        ...result,
+        retryAfterSec,
+        reason: `${result.reason} Hệ thống tạm khóa đăng nhập ${retryAfterSec} giây.`
+      });
+    }
+    return sendJson(res, 200, result);
+  }
+
+  // ==========================================
+  // ADMIN INVITE CODE MANAGEMENT
+  // ==========================================
+  if (req.method === 'GET' && rawUrl === '/api/admin/invite-codes') {
+    const adminUser = await db.verifySession(params.get('userId'), params.get('token'));
+    if (!adminUser || adminUser.role !== 'admin') {
+      return sendJson(res, 403, { success: false, reason: 'Chỉ tài khoản Admin mới có quyền quản lý mã mời.' });
+    }
+    const codes = await db.listInviteCodes(50);
+    return sendJson(res, 200, { success: true, codes });
+  }
+
+  if (req.method === 'POST' && rawUrl === '/api/admin/invite-codes') {
+    const data = await parseJsonBody(req);
+    if (data === null) return sendJson(res, 413, { success: false, reason: 'Dữ liệu quá lớn.' });
+    const adminUser = await db.verifySession(data.userId, data.token);
+    if (!adminUser || adminUser.role !== 'admin') {
+      return sendJson(res, 403, { success: false, reason: 'Chỉ tài khoản Admin mới có quyền tạo mã mời.' });
+    }
+    const invite = await db.createInviteCode(adminUser.id, cleanText(data.note, 80));
+    return sendJson(res, 200, { success: true, invite });
+  }
+
+  if (req.method === 'POST' && rawUrl === '/api/admin/invite-codes/revoke') {
+    const data = await parseJsonBody(req);
+    if (data === null) return sendJson(res, 413, { success: false, reason: 'Dữ liệu quá lớn.' });
+    const adminUser = await db.verifySession(data.userId, data.token);
+    if (!adminUser || adminUser.role !== 'admin') {
+      return sendJson(res, 403, { success: false, reason: 'Chỉ tài khoản Admin mới có quyền thu hồi mã mời.' });
+    }
+    const revoked = await db.revokeInviteCode(data.code);
+    return sendJson(res, 200, { success: revoked });
+  }
+
+  // POST /api/auth/guest
+  if (req.method === 'POST' && rawUrl === '/api/auth/guest') {
+    const data = await parseJsonBody(req);
+    const result = await db.createGuestUser({ avatar: cleanText(data?.avatar, 12) || '🤠' });
+    return sendJson(res, 200, result);
+  }
+
+  // GET /api/auth/me?token=...
+  if (req.method === 'GET' && rawUrl === '/api/auth/me') {
+    const token = params.get('token');
+    const user = await db.getUserByToken(token);
+    if (!user) return sendJson(res, 401, { success: false, reason: 'Phiên đăng nhập đã hết hạn.' });
+    return sendJson(res, 200, { success: true, user });
+  }
+
+  // POST /api/auth/daily-bonus
+  if (req.method === 'POST' && rawUrl === '/api/auth/daily-bonus') {
+    const data = await parseJsonBody(req);
+    if (!data || !(await db.verifySession(data.userId, data.token))) {
+      return sendJson(res, 401, { success: false, message: 'Phiên đăng nhập không hợp lệ.' });
+    }
+    const result = await db.claimDailyBonus(data.userId);
+    return sendJson(res, 200, result);
+  }
+
+  // POST /api/auth/emergency-chips
+  if (req.method === 'POST' && rawUrl === '/api/auth/emergency-chips') {
+    const data = await parseJsonBody(req);
+    if (!data || !(await db.verifySession(data.userId, data.token))) {
+      return sendJson(res, 401, { success: false });
+    }
+    const chips = await db.addUserChips(data.userId, 5000);
+    return sendJson(res, 200, { success: true, chips });
+  }
+
+  // GET /api/users/:id/profile - Xem thông tin hồ sơ người chơi
+  const profileMatch = rawUrl.match(/^\/api\/users\/([\w-]+)\/profile$/);
+  if (req.method === 'GET' && profileMatch) {
+    const profile = await db.getUserProfile(profileMatch[1]);
+    if (!profile) return sendJson(res, 404, { success: false, reason: 'Không tìm thấy thông tin người chơi.' });
+    return sendJson(res, 200, { success: true, profile });
+  }
+
+  // GET /api/leaderboard
+  if (req.method === 'GET' && rawUrl === '/api/leaderboard') {
+    return sendJson(res, 200, { leaderboard: await db.getLeaderboard(10) });
+  }
+
+  // GET /api/tournaments - Danh sách giải đấu đã lưu
+  if (req.method === 'GET' && rawUrl === '/api/tournaments') {
+    const userId = params.get('userId') || null;
+    const limit = clampInt(params.get('limit'), 1, 50, 25);
+    return sendJson(res, 200, { tournaments: await db.listTournaments({ userId, limit }) });
   }
 
   // GET /api/rooms
@@ -698,7 +1006,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && rawUrl === '/api/rooms') {
     const data = await parseJsonBody(req);
     if (data === null) return sendJson(res, 413, { success: false, reason: 'Dữ liệu quá lớn.' });
-    if (!roomManager.authenticate(data.userId, data.token)) {
+    if (!(await roomManager.authenticate(data.userId, data.token))) {
       return sendJson(res, 401, { success: false, reason: 'Phiên đăng nhập không hợp lệ.' });
     }
     const room = roomManager.createRoom(data, data.userId);
@@ -717,7 +1025,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && action === 'stream') {
       const userId = params.get('userId');
       const token = params.get('token');
-      if (!roomManager.authenticate(userId, token)) {
+      if (!(await roomManager.authenticate(userId, token))) {
         return sendJson(res, 401, { success: false, reason: 'Phiên đăng nhập không hợp lệ.' });
       }
       if (room.isBanned(userId)) {
@@ -731,6 +1039,10 @@ const server = http.createServer(async (req, res) => {
       const username = cleanText(params.get('username'), 18) || 'Khách';
       const avatar = cleanText(params.get('avatar'), 12) || '🤠';
       const chips = clampInt(params.get('chips'), 0, 100000000, 10000);
+
+      // Tắt idle timeout riêng cho kết nối SSE dài hạn
+      req.setTimeout(0);
+      res.setTimeout(0);
 
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
@@ -775,10 +1087,22 @@ const server = http.createServer(async (req, res) => {
 
       const heartbeat = setInterval(() => {
         if (res.writableEnded || res.destroyed) return clearInterval(heartbeat);
-        try { res.write(':ping\n\n'); } catch (e) { clearInterval(heartbeat); }
+        if (res.writableLength > MAX_SSE_BUFFER_BYTES) {
+          clearInterval(heartbeat);
+          try { res.destroy(); } catch (e) { /* ignore */ }
+          return;
+        }
+        try { res.write(':ping\n\n'); } catch (e) {
+          clearInterval(heartbeat);
+          try { res.destroy(); } catch (_) { /* ignore */ }
+        }
       }, 15000);
 
-      req.on('close', () => {
+      // Dùng res.on('close') (chuẩn Node.js 18+/22 cho SSE) để bắt đúng thời điểm đóng kết nối
+      let closed = false;
+      res.on('close', () => {
+        if (closed) return;
+        closed = true;
         clearInterval(heartbeat);
         const current = room.clients.get(userId);
         // Chỉ xử lý nếu đây vẫn là kết nối hiện hành của người chơi
@@ -796,7 +1120,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST') {
       const data = await parseJsonBody(req);
       if (data === null) return sendJson(res, 413, { success: false, reason: 'Dữ liệu quá lớn.' });
-      if (!roomManager.authenticate(data.userId, data.token)) {
+      if (!(await roomManager.authenticate(data.userId, data.token))) {
         return sendJson(res, 401, { success: false, reason: 'Phiên đăng nhập không hợp lệ.' });
       }
 
@@ -821,7 +1145,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && action === 'player-info') {
       const requester = params.get('requestingUserId');
-      if (!roomManager.authenticate(requester, params.get('token')) || room.ownerId !== requester) {
+      if (!(await roomManager.authenticate(requester, params.get('token'))) || room.ownerId !== requester) {
         return sendJson(res, 403, { error: 'Chỉ chủ phòng mới xem được thông tin.' });
       }
       return sendJson(res, 200, { playerInfo: room.getPlayerInfo(params.get('targetUserId')) });
@@ -839,7 +1163,20 @@ const server = http.createServer(async (req, res) => {
 
   res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end('Method Not Allowed');
+  } catch (err) {
+    console.error('[HTTP Error]', req.method, req.url, err);
+    if (!res.headersSent) {
+      sendJson(res, 500, { success: false, reason: 'Lỗi hệ thống máy chủ.' });
+    } else if (!res.writableEnded) {
+      try { res.end(); } catch (e) { /* ignore */ }
+    }
+  }
 });
+
+// Đồng bộ timeout với Nginx (tránh race condition đóng keep-alive socket gây 502/504)
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
+server.requestTimeout = 0; // SSE là kết nối dài hạn; body POST đã có BODY_READ_TIMEOUT_MS riêng
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n================================================================`);
@@ -847,6 +1184,7 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`👉 Chơi trên máy này:   http://localhost:${PORT}`);
   console.log(`👉 Chia sẻ bạn bè (LAN): http://${LAN_IP}:${PORT}`);
   console.log(`👉 Health Check:        http://localhost:${PORT}/health`);
+  console.log(`🗄️  Database Driver:     ${db.DB_ACTIVE_DRIVER.toUpperCase()}`);
   console.log(`================================================================\n`);
 });
 
@@ -854,10 +1192,14 @@ server.listen(PORT, '0.0.0.0', () => {
 function gracefulShutdown(signal) {
   console.log(`\nReceived ${signal}. Starting graceful shutdown...`);
   for (const room of roomManager.rooms.values()) room.destroy();
+  db.closeDb().catch(() => {});
   server.close(() => {
     console.log('HTTP server closed. Exiting process.');
     process.exit(0);
   });
+  if (typeof server.closeAllConnections === 'function') {
+    server.closeAllConnections();
+  }
   setTimeout(() => {
     console.error('Forcefully exiting after timeout.');
     process.exit(1);
@@ -866,3 +1208,9 @@ function gracefulShutdown(signal) {
 
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('unhandledRejection', (reason) => {
+  console.error('[UnhandledRejection]', reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[UncaughtException]', err);
+});

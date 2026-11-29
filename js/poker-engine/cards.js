@@ -56,6 +56,16 @@ export class Card {
   toString() {
     return `${this.rankLabel}${this.suitSymbol}`;
   }
+
+  toJSON() {
+    return {
+      rank: this.rank,
+      suit: this.suit,
+      id: this.id,
+      rankLabel: this.rankLabel,
+      suitInfo: this.suitInfo
+    };
+  }
 }
 
 export function createDeck(shortDeck = false) {

@@ -855,6 +855,188 @@ button {
   color: #fde68a;
 }
 
+/* Auth Tabs, Player Profile & Tournament History Modals */
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 18px;
+  background: rgba(15, 23, 42, 0.7);
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+}
+
+.auth-tab-btn {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 700;
+  font-size: 0.88rem;
+}
+
+.auth-tab-btn.active {
+  background: var(--gold-gradient);
+  color: #0f172a;
+  box-shadow: 0 2px 10px rgba(245, 158, 11, 0.35);
+}
+
+.leader-clickable {
+  cursor: pointer;
+  transition: background 0.15s, transform 0.15s;
+}
+
+.leader-clickable:hover {
+  background: rgba(245, 158, 11, 0.14);
+  transform: translateX(2px);
+}
+
+.profile-modal-card {
+  max-width: 520px;
+  max-height: 86dvh;
+  overflow-y: auto;
+}
+
+.profile-header-box {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  background: rgba(0, 0, 0, 0.28);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+}
+
+.profile-tour-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.profile-tour-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 0.8rem;
+}
+
+.profile-tour-rank {
+  font-weight: 800;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.profile-tour-rank.is-champ {
+  color: var(--gold-primary);
+}
+
+.tour-history-item {
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.tour-history-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.tour-standings-mini {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+/* Login CAPTCHA & Admin Invite Code Manager */
+.captcha-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.captcha-img-box {
+  background: #0f172a;
+  border: 1px solid var(--border-gold);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 52px;
+  min-width: 164px;
+  overflow: hidden;
+}
+
+.captcha-img-box img {
+  display: block;
+  width: 160px;
+  height: 48px;
+}
+
+.btn-refresh-captcha {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--gold-primary);
+  border: 1px solid var(--border-gold);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  min-height: 44px;
+  white-space: nowrap;
+}
+
+.btn-refresh-captcha:hover {
+  background: rgba(245, 158, 11, 0.18);
+}
+
+.btn-admin-invites {
+  background: var(--gold-gradient);
+  color: #0f172a;
+  padding: 8px 14px;
+  border-radius: var(--radius-full);
+  font-size: 0.82rem;
+  font-weight: 800;
+  box-shadow: 0 4px 12px rgba(245, 158, 11, 0.35);
+}
+
+.invite-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+}
+
+.invite-code-row.is-used {
+  opacity: 0.65;
+}
+
+.invite-code-pill {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid var(--border-gold);
+  color: #fbbf24;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-family: monospace;
+  font-size: 0.88rem;
+  font-weight: 800;
+  letter-spacing: 1px;
+}
+
 /* ========================================================
    MOBILE & TABLET RESPONSIVENESS (Login & Lobby)
    ======================================================== */
