@@ -67,6 +67,7 @@ export class TexasHoldemGame {
     this.turnTimeLimit = 15; // 15 seconds standard online poker countdown
     this.turnTimeRemaining = 15;
     this.timerIntervalId = null;
+    this.nextHandTimerId = null;
 
     this.paused = false;          // true khi phòng không còn ai kết nối -> không tự chia ván mới
     this.destroyed = false;       // true khi phòng bị dọn dẹp -> mọi timer phải dừng
@@ -268,9 +269,13 @@ export class TexasHoldemGame {
     }
 
     const summary = {
+      name: this.name,
       winner: this.tournamentWinner,
       eliminations: [...this.eliminations].reverse(),
       totalHands: this.handCount,
+      initialSmallBlind: this.initialSmallBlind,
+      initialBigBlind: this.initialBigBlind,
+      startingChips: this.initialBigBlind * 100,
       finalBlindLevel: this.blindLevel,
       finalSmallBlind: this.smallBlind,
       finalBigBlind: this.bigBlind,
@@ -287,6 +292,10 @@ export class TexasHoldemGame {
   destroy() {
     this.destroyed = true;
     this.clearTurnTimer();
+    if (this.nextHandTimerId) {
+      clearTimeout(this.nextHandTimerId);
+      this.nextHandTimerId = null;
+    }
   }
 
   getActivePlayers() {
@@ -684,8 +693,14 @@ export class TexasHoldemGame {
       this.communityCards.push(this.deck.pop());
       this.log(`Chia vòng River: ${this.communityCards[4].toString()}`, 'street');
     } else if (this.stage === STAGES.RIVER) {
-      // Showdown
-      this.handleShowdown();
+      // Giữ nhịp ngắn sau hành động cuối vòng River để người chơi kịp nhìn rõ bàn bài trước khi lật Showdown
+      this.currentTurnSeat = -1;
+      this.emit('onStateChange', this.getState());
+      const handId = this.handCount;
+      setTimeout(() => {
+        if (this.destroyed || this.handCount !== handId || this.stage !== STAGES.RIVER) return;
+        this.handleShowdown();
+      }, 900 / this.speedMultiplier);
       return;
     }
 
@@ -696,18 +711,62 @@ export class TexasHoldemGame {
   }
 
   /**
-   * When players are all-in, deal remaining community cards without pauses
+   * Khi người chơi All-in / không còn ai hành động:
+   * Chia lần lượt từng vòng còn lại (Flop -> Turn -> River) có độ trễ để client
+   * phát đầy đủ animation chia bài — đặc biệt là lá River cuối cùng — trước khi Showdown.
    */
   advanceStreetOrFastForward() {
     this.potManager.collectRoundBets();
+    this.currentBet = 0;
+    this.currentTurnSeat = -1;
+    this.clearTurnTimer();
 
-    // Deal remaining community cards up to 5
-    while (this.communityCards.length < 5) {
-      this.deck.pop(); // Burn card
-      this.communityCards.push(this.deck.pop());
-    }
+    const handId = this.handCount;
+    const stepDelay = 1100 / this.speedMultiplier;
+    const riverShowdownDelay = 1400 / this.speedMultiplier;
 
-    this.handleShowdown();
+    const dealNextStep = () => {
+      if (this.destroyed || this.handCount !== handId) return;
+      if (this.stage === STAGES.HAND_OVER || this.stage === STAGES.TOURNAMENT_OVER) return;
+
+      if (this.communityCards.length < 3) {
+        this.stage = STAGES.FLOP;
+        this.deck.pop(); // Burn card
+        this.communityCards.push(this.deck.pop(), this.deck.pop(), this.deck.pop());
+        this.log(`Chia vòng Flop: ${this.communityCards.map(c => c.toString()).join(' ')}`, 'street');
+        this.emit('onStateChange', this.getState());
+        setTimeout(dealNextStep, stepDelay);
+      } else if (this.communityCards.length === 3) {
+        this.stage = STAGES.TURN;
+        this.deck.pop(); // Burn card
+        this.communityCards.push(this.deck.pop());
+        this.log(`Chia vòng Turn: ${this.communityCards[3].toString()}`, 'street');
+        this.emit('onStateChange', this.getState());
+        setTimeout(dealNextStep, stepDelay);
+      } else if (this.communityCards.length === 4) {
+        this.stage = STAGES.RIVER;
+        this.deck.pop(); // Burn card
+        this.communityCards.push(this.deck.pop());
+        this.log(`Chia vòng River: ${this.communityCards[4].toString()}`, 'street');
+        this.emit('onStateChange', this.getState());
+        // Chờ animation chia & lật lá River hiển thị trọn vẹn rồi mới mở Showdown
+        setTimeout(() => {
+          if (this.destroyed || this.handCount !== handId) return;
+          if (this.stage === STAGES.HAND_OVER || this.stage === STAGES.TOURNAMENT_OVER) return;
+          this.handleShowdown();
+        }, riverShowdownDelay);
+      } else {
+        // Đã đủ 5 lá trên bàn -> đợi ngắn rồi Showdown
+        this.emit('onStateChange', this.getState());
+        setTimeout(() => {
+          if (this.destroyed || this.handCount !== handId) return;
+          if (this.stage === STAGES.HAND_OVER || this.stage === STAGES.TOURNAMENT_OVER) return;
+          this.handleShowdown();
+        }, 900 / this.speedMultiplier);
+      }
+    };
+
+    dealNextStep();
   }
 
   /**
@@ -830,9 +889,14 @@ export class TexasHoldemGame {
     this.emit('onStateChange', this.getState());
 
     // Nếu là giải đấu và chỉ còn <= 1 người có chip -> kết thúc giải sau khi xem kết quả ván cuối
+    if (this.nextHandTimerId) {
+      clearTimeout(this.nextHandTimerId);
+      this.nextHandTimerId = null;
+    }
     if (this.isTournament && this.getActivePlayers().length <= 1) {
-      setTimeout(() => {
-        if (this.stage === STAGES.HAND_OVER) {
+      this.nextHandTimerId = setTimeout(() => {
+        this.nextHandTimerId = null;
+        if (!this.destroyed && this.stage === STAGES.HAND_OVER) {
           this.finishTournament(this.getActivePlayers()[0] || null);
         }
       }, 4500 / this.speedMultiplier);
@@ -842,8 +906,9 @@ export class TexasHoldemGame {
     // Auto restart next hand after showdown reveal delay (7-10 seconds)
     // This gives players time to see all revealed hole cards at showdown
     const showdownRevealDelay = 8500; // 8.5s base (covers 7-10s display window)
-    setTimeout(() => {
-      if (this.stage === STAGES.HAND_OVER) {
+    this.nextHandTimerId = setTimeout(() => {
+      this.nextHandTimerId = null;
+      if (!this.destroyed && this.stage === STAGES.HAND_OVER) {
         this.startNewHand();
       }
     }, showdownRevealDelay / this.speedMultiplier);
@@ -895,9 +960,14 @@ export class TexasHoldemGame {
 
     this.emit('onStateChange', this.getState());
 
+    if (this.nextHandTimerId) {
+      clearTimeout(this.nextHandTimerId);
+      this.nextHandTimerId = null;
+    }
     if (this.isTournament && this.getActivePlayers().length <= 1) {
-      setTimeout(() => {
-        if (this.stage === STAGES.HAND_OVER) {
+      this.nextHandTimerId = setTimeout(() => {
+        this.nextHandTimerId = null;
+        if (!this.destroyed && this.stage === STAGES.HAND_OVER) {
           this.finishTournament(this.getActivePlayers()[0] || null);
         }
       }, 3000 / this.speedMultiplier);
@@ -905,8 +975,9 @@ export class TexasHoldemGame {
     }
 
     // Shorter delay for uncontested wins (no cards to reveal)
-    setTimeout(() => {
-      if (this.stage === STAGES.HAND_OVER) {
+    this.nextHandTimerId = setTimeout(() => {
+      this.nextHandTimerId = null;
+      if (!this.destroyed && this.stage === STAGES.HAND_OVER) {
         this.startNewHand();
       }
     }, 4000 / this.speedMultiplier);
@@ -1006,6 +1077,7 @@ export class TexasHoldemGame {
   getState() {
     return {
       name: this.name,
+      handCount: this.handCount,
       stage: this.stage,
       smallBlind: this.smallBlind,
       bigBlind: this.bigBlind,

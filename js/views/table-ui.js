@@ -22,7 +22,7 @@ const LAYOUTS = {
 };
 
 export class TableUI {
-  constructor(containerEl, { onLeave, onUserAction, onUserRebuy, onChat, onKickPlayer, onViewHandHistory, onStartTournament, userId }) {
+  constructor(containerEl, { onLeave, onUserAction, onUserRebuy, onChat, onKickPlayer, onViewHandHistory, onStartTournament, onViewPlayerProfile, userId }) {
     this.container = containerEl;
     this.onLeave = onLeave;
     this.onUserAction = onUserAction;
@@ -31,10 +31,13 @@ export class TableUI {
     this.onKickPlayer = onKickPlayer;
     this.onViewHandHistory = onViewHandHistory;
     this.onStartTournament = onStartTournament;
+    this.onViewPlayerProfile = onViewPlayerProfile;
     this.userId = userId || null;
 
     this.userSeatIndex = 0;
     this.lastState = null;
+    this.lastAnimatedHandCount = 0;
+    this.justDealtHand = false;
     this.autoCheckFold = false;
     this.autoCallAny = false;
     this.lanUrl = window.location.origin;
@@ -294,8 +297,10 @@ export class TableUI {
               </div>
             </div>
 
-            <!-- 6 Player Seats Placed Orbitally around the table (Direct child of wrapper!) -->
+            <!-- 6-11 Player Seats Placed Orbitally around the table (Direct child of wrapper!) -->
             <div class="seats-layer" id="seats-container"></div>
+            <!-- Pre-hand Dealing Card Flying Animation Layer -->
+            <div class="deal-anim-layer" id="deal-anim-layer"></div>
           </div>
           </div>
 
@@ -495,6 +500,7 @@ export class TableUI {
     this.boardSlotsEl = this.container.querySelector('#board-card-slots');
     this.boardStageTagEl = this.container.querySelector('#board-stage-tag');
     this.seatsContainerEl = this.container.querySelector('#seats-container');
+    this.dealAnimLayerEl = this.container.querySelector('#deal-anim-layer');
     this.chipsAnimLayerEl = this.container.querySelector('#chips-anim-layer');
     this.logDrawerEl = this.container.querySelector('#action-log-drawer');
     this.logListEl = this.container.querySelector('#action-log-list');
@@ -967,7 +973,7 @@ export class TableUI {
 
       // Cards that make up the hand
       const best5Html = (sp.handResult && sp.handResult.best5Cards && sp.handResult.best5Cards.length > 0)
-        ? `<div class="showdown-best5-tag">Bài tính vào kết quả: ${sp.handResult.best5Cards.map(c => `<span style="color:${c.suit==='h'||c.suit==='d'?'#ef4444':'#f8fafc'}; font-weight:bold;">${c.rankLabel||c.rank}${c.suitInfo?c.suitInfo.symbol:(c.suit==='s'?'♠':c.suit==='h'?'♥':c.suit==='d'?'♦':'♣')}</span>`).join(' ')}</div>`
+        ? `<div class="showdown-best5-tag">Bài tính vào kết quả: ${sp.handResult.best5Cards.map(c => `<span style="color:${c.suit==='h'||c.suit==='d'?'#ef4444':'#f8fafc'}; font-weight:bold;">${this.formatCardRank(c)}${c.suitInfo?c.suitInfo.symbol:(c.suit==='s'?'♠':c.suit==='h'?'♥':c.suit==='d'?'♦':'♣')}</span>`).join(' ')}</div>`
         : '';
 
       slotEl.innerHTML = `
@@ -998,14 +1004,14 @@ export class TableUI {
             if (!cardSlot) return;
             const isRed = card.suit === 'h' || card.suit === 'd';
             const suitColor = isRed ? '#dc2626' : '#0f172a';
-            const rankLabel = card.rankLabel || (card.rank === 14 ? 'A' : card.rank === 13 ? 'K' : card.rank === 12 ? 'Q' : card.rank === 11 ? 'J' : String(card.rank));
+            const rankLabel = this.formatCardRank(card);
             const suitSym = card.suitInfo ? card.suitInfo.symbol : (card.suit === 's' ? '♠' : card.suit === 'h' ? '♥' : card.suit === 'd' ? '♦' : '♣');
             cardSlot.className = `poker-card card-front card-flip-reveal ${isRed ? 'suit-red' : 'suit-black'}`;
             cardSlot.style.setProperty('--suit-col', suitColor);
             cardSlot.innerHTML = `
-              <div class="card-corner top-left"><span class="card-rank">${rankLabel}</span><span class="card-suit-mini">${suitSym}</span></div>
+              <div class="card-corner top-left"><span class="card-rank">${rankLabel}</span></div>
               <div class="card-center-suit">${suitSym}</div>
-              <div class="card-corner bottom-right"><span class="card-rank">${rankLabel}</span><span class="card-suit-mini">${suitSym}</span></div>
+              <div class="card-corner bottom-right"><span class="card-rank">${rankLabel}</span></div>
             `;
             sound.playCardDeal();
           }, ci * 300);
@@ -1115,8 +1121,17 @@ export class TableUI {
     // 2. Render Community Cards at Center
     this.renderCommunityCards(state.communityCards || []);
 
-    // 3. Render 6 Player Seats Orbitally
+    // 2b. Trigger pre-hand dealing animation when a new hand begins
+    const isNewDeal = state.handCount && state.handCount !== this.lastAnimatedHandCount && state.stage === 'PREFLOP';
+    this.justDealtHand = !!isNewDeal;
+
+    // 3. Render Player Seats Orbitally
     this.renderSeats(state);
+
+    if (isNewDeal) {
+      this.lastAnimatedHandCount = state.handCount;
+      this.playDealAnimation(state);
+    }
 
     // 4. Update User Action Bar Controls
     this.updateControls(state);
@@ -1175,6 +1190,8 @@ export class TableUI {
   renderCommunityCards(communityCards) {
     const placeholderLabels = ['Flop 1', 'Flop 2', 'Flop 3', 'Turn', 'River'];
     const slots = this.boardSlotsEl.querySelectorAll('.card-slot');
+    const newlyDealt = [];
+
     for (let i = 0; i < 5; i++) {
       const slot = slots[i];
       const card = communityCards[i];
@@ -1183,15 +1200,66 @@ export class TableUI {
         if (!slot.hasChildNodes() || slot.dataset.cardId !== cardId) {
           slot.dataset.cardId = cardId;
           slot.innerHTML = this.createCardHTML(card, true);
-          slot.classList.add('card-enter');
-          sound.playCardDeal();
+          slot.classList.remove('card-enter', 'card-flip-open');
+          slot.classList.add('card-pending-deal');
+          newlyDealt.push({ slot, index: i });
         }
       } else {
         slot.innerHTML = `<span class="slot-placeholder">${placeholderLabels[i]}</span>`;
         slot.dataset.cardId = '';
-        slot.classList.remove('card-enter');
+        slot.classList.remove('card-enter', 'card-pending-deal', 'card-flip-open');
       }
     }
+
+    if (newlyDealt.length > 0) {
+      this.playCommunityDealAnimation(newlyDealt);
+    }
+  }
+
+  /**
+   * Animation chia bài cho Flop (lần lượt 3 lá), Turn (1 lá) và River (1 lá):
+   * Lá bài úp bay từ bộ bài phía trên xuống từng slot rồi lật mở 3D.
+   */
+  playCommunityDealAnimation(newlyDealt) {
+    if (!this.dealAnimLayerEl || !this.wrapperEl) {
+      newlyDealt.forEach(({ slot }) => slot.classList.remove('card-pending-deal'));
+      return;
+    }
+
+    const spec = LAYOUTS[this.layoutName || 'desktop'];
+    const wrapRect = this.wrapperEl.getBoundingClientRect();
+    const scaleX = wrapRect.width ? spec.w / wrapRect.width : 1;
+    const scaleY = wrapRect.height ? spec.h / wrapRect.height : 1;
+
+    // Bộ bài đặt ở vị trí phía trên giữa mặt bàn
+    const fromX = spec.w / 2;
+    const fromY = Math.max(70, spec.h * 0.24);
+
+    newlyDealt.forEach(({ slot }, step) => {
+      const delay = step * 160;
+      this._later(() => {
+        const slotRect = slot.getBoundingClientRect();
+        const toX = (slotRect.left + slotRect.width / 2 - wrapRect.left) * scaleX;
+        const toY = (slotRect.top + slotRect.height / 2 - wrapRect.top) * scaleY;
+
+        const flyEl = document.createElement('div');
+        flyEl.className = 'flying-deal-card flying-board-card';
+        flyEl.style.setProperty('--from-x', `${fromX}px`);
+        flyEl.style.setProperty('--from-y', `${fromY}px`);
+        flyEl.style.setProperty('--to-x', `${toX}px`);
+        flyEl.style.setProperty('--to-y', `${toY}px`);
+        flyEl.style.setProperty('--end-rot', '0deg');
+        this.dealAnimLayerEl.appendChild(flyEl);
+        sound.playCardDeal();
+
+        // Khi lá bài úp bay chạm slot -> xóa lá bay & lật mở lá bài chung
+        this._later(() => {
+          flyEl.remove();
+          slot.classList.remove('card-pending-deal');
+          slot.classList.add('card-flip-open');
+        }, 280);
+      }, delay);
+    });
   }
 
   renderSeats(state) {
@@ -1266,14 +1334,15 @@ export class TableUI {
         </div>
       `;
 
-      // Hole Cards HTML (Tilted in fan hold like reference image)
+      // Hole Cards HTML (khi vừa chia ván mới sẽ ẩn tạm để từng lá hiện lên theo đúng nhịp bay)
       let cardsHTML = '';
       if (player.holeCards && player.holeCards.length > 0) {
         cardsHTML = `
           <div class="seat-cards-fan">
             ${player.holeCards.map((c, idx) => {
               const showFace = isUser || !c.facedown;
-              return this.createCardHTML(c, showFace, idx);
+              const pendingCls = this.justDealtHand ? 'card-pending-deal' : '';
+              return `<div class="hole-card-wrap ${pendingCls}" data-card-slot="${idx}">${this.createCardHTML(c, showFace, idx)}</div>`;
             }).join('')}
           </div>
         `;
@@ -1309,7 +1378,6 @@ export class TableUI {
       }
 
       seatEl.innerHTML = `
-        ${roleBadge}
         ${manageBtnHTML}
         ${actionBubbleHTML}
         ${countdownBadgeHTML}
@@ -1323,6 +1391,7 @@ export class TableUI {
           <div class="player-avatar-circle">
             <span class="avatar-emoji">${escapeHtml(player.avatar)}</span>
           </div>
+          ${roleBadge}
         </div>
 
         <div class="player-details">
@@ -1336,7 +1405,7 @@ export class TableUI {
         ${betChipHTML}
       `;
 
-      // Attach event listener for manage/kick button
+      // Attach event listener for manage/kick button & clicking avatar/name to view player profile
       const manageBtn = seatEl.querySelector('.seat-manage-btn');
       if (manageBtn) {
         manageBtn.addEventListener('click', (e) => {
@@ -1344,10 +1413,93 @@ export class TableUI {
           this.showPlayerInfoPopover(player, seatEl, i);
         });
       }
+      if (!player.isBot && this.onViewPlayerProfile) {
+        const avatarEl = seatEl.querySelector('.avatar-wrapper');
+        if (avatarEl) {
+          avatarEl.style.cursor = 'pointer';
+          avatarEl.title = 'Xem hồ sơ người chơi';
+          avatarEl.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.onViewPlayerProfile(player.id);
+          });
+        }
+      }
 
       this.attachChatBubble(seatEl, player.id);
       this.seatsContainerEl.appendChild(seatEl);
     }
+  }
+
+  /**
+   * Animation chia từng lá một theo chiều kim đồng hồ cho từng người chơi (2 vòng chia bài).
+   * Mỗi lá bay tới ghế nào thì lá tương ứng trên ghế đó mới lật/hiện lên.
+   */
+  playDealAnimation(state) {
+    if (!this.dealAnimLayerEl || !this.wrapperEl) {
+      this.seatsContainerEl.querySelectorAll('.card-pending-deal').forEach((el) => el.classList.remove('card-pending-deal'));
+      return;
+    }
+    this.dealAnimLayerEl.innerHTML = '';
+
+    const spec = LAYOUTS[this.layoutName || 'desktop'];
+    const fromX = spec.w / 2;
+    const fromY = spec.h / 2;
+
+    // Thứ tự chia bài theo chiều kim đồng hồ từ ghế sau Dealer
+    const total = state.seats.length;
+    const startIdx = ((state.dealerSeat ?? 0) + 1) % total;
+    const targetSeats = [];
+    for (let step = 0; step < total; step++) {
+      const idx = (startIdx + step) % total;
+      const p = state.seats[idx];
+      if (p && p.holeCards && p.holeCards.length > 0) {
+        targetSeats.push(idx);
+      }
+    }
+    if (targetSeats.length === 0) return;
+
+    let delay = 0;
+    for (let round = 0; round < 2; round++) {
+      for (const seatIdx of targetSeats) {
+        const seatEl = this.seatsContainerEl.querySelector(`.player-seat[data-seat="${seatIdx}"]`);
+        if (!seatEl) continue;
+
+        const toX = seatEl.offsetLeft;
+        const toY = seatEl.offsetTop - 22;
+        const endRot = round === 0 ? '-7deg' : '7deg';
+
+        this._later(() => {
+          const cardEl = document.createElement('div');
+          cardEl.className = 'flying-deal-card';
+          cardEl.style.setProperty('--from-x', `${fromX}px`);
+          cardEl.style.setProperty('--from-y', `${fromY}px`);
+          cardEl.style.setProperty('--to-x', `${toX}px`);
+          cardEl.style.setProperty('--to-y', `${toY}px`);
+          cardEl.style.setProperty('--end-rot', endRot);
+          this.dealAnimLayerEl.appendChild(cardEl);
+          sound.playCardDeal();
+
+          // Khi lá bài bay chạm tới ghế -> hiện đúng lá thứ `round` (0 hoặc 1) trên ghế đó
+          this._later(() => {
+            cardEl.remove();
+            const liveSeat = this.seatsContainerEl.querySelector(`.player-seat[data-seat="${seatIdx}"]`);
+            const slotWrap = liveSeat && liveSeat.querySelector(`.hole-card-wrap[data-card-slot="${round}"]`);
+            if (slotWrap) {
+              slotWrap.classList.remove('card-pending-deal');
+              slotWrap.classList.add('card-dealt-reveal');
+            }
+          }, 260);
+        }, delay);
+
+        delay += 110;
+      }
+    }
+
+    // Safety fallback: bảo đảm mọi lá đều hiện sau khi kết thúc chu kỳ chia bài
+    this._later(() => {
+      this.justDealtHand = false;
+      this.seatsContainerEl.querySelectorAll('.card-pending-deal').forEach((el) => el.classList.remove('card-pending-deal'));
+    }, delay + 380);
   }
 
   showPlayerInfoPopover(player, seatEl, seatIndex) {
@@ -1438,6 +1590,17 @@ export class TableUI {
     }).join('');
   }
 
+  formatCardRank(card) {
+    if (!card) return '';
+    const r = Number(card.rank);
+    if (r === 14) return 'A';
+    if (r === 13) return 'K';
+    if (r === 12) return 'Q';
+    if (r === 11) return 'J';
+    if (Number.isFinite(r) && r >= 2 && r <= 10) return String(r);
+    return String(card.rankLabel || card.rank || '');
+  }
+
   createCardHTML(card, isFaceUp = true, index = 0) {
     if (!isFaceUp || card.facedown) {
       return `
@@ -1447,7 +1610,7 @@ export class TableUI {
       `;
     }
 
-    const rankLabel = card.rankLabel || (card.rank === 14 ? 'A' : card.rank === 13 ? 'K' : card.rank === 12 ? 'Q' : card.rank === 11 ? 'J' : String(card.rank));
+    const rankLabel = this.formatCardRank(card);
     const suitSymbol = card.suitInfo ? card.suitInfo.symbol : (card.suit === 's' ? '♠' : card.suit === 'h' ? '♥' : card.suit === 'd' ? '♦' : '♣');
     const isRed = card.suit === 'h' || card.suit === 'd';
     const suitColor = isRed ? '#dc2626' : '#0f172a';
@@ -1456,12 +1619,10 @@ export class TableUI {
       <div class="poker-card card-front card-tilt-${index} ${isRed ? 'suit-red' : 'suit-black'}" style="--suit-col: ${suitColor}">
         <div class="card-corner top-left">
           <span class="card-rank">${rankLabel}</span>
-          <span class="card-suit-mini">${suitSymbol}</span>
         </div>
         <div class="card-center-suit">${suitSymbol}</div>
         <div class="card-corner bottom-right">
           <span class="card-rank">${rankLabel}</span>
-          <span class="card-suit-mini">${suitSymbol}</span>
         </div>
       </div>
     `;
@@ -1567,12 +1728,14 @@ export class TableUI {
       }
     } else if (availableCards.length === 2) {
       const [c1, c2] = user.holeCards;
+      const r1 = this.formatCardRank(c1);
+      const r2 = this.formatCardRank(c2);
       if (c1.rank === c2.rank) {
-        this.userHandHelperTextEl.textContent = `Đôi khởi đầu: Đôi ${c1.rankLabel || c1.rank} (${c1.rank >= 10 ? 'Rất mạnh!' : 'Khá tốt'})`;
+        this.userHandHelperTextEl.textContent = `Đôi khởi đầu: Đôi ${r1} (${c1.rank >= 10 ? 'Rất mạnh!' : 'Khá tốt'})`;
       } else if (c1.suit === c2.suit) {
-        this.userHandHelperTextEl.textContent = `Cặp đồng chất: ${c1.rankLabel || c1.rank}-${c2.rankLabel || c2.rank}`;
+        this.userHandHelperTextEl.textContent = `Cặp đồng chất: ${r1}-${r2}`;
       } else {
-        this.userHandHelperTextEl.textContent = `Khởi đầu: ${c1.rankLabel || c1.rank} & ${c2.rankLabel || c2.rank}`;
+        this.userHandHelperTextEl.textContent = `Khởi đầu: ${r1} & ${r2}`;
       }
       this.userHandHelperEl.style.display = 'flex';
       return;

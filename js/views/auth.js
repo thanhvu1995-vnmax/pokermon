@@ -1,8 +1,6 @@
 /**
- * auth.js - User Authentication, Profile and Local Storage Management
+ * auth.js - User Authentication & Session Management backed by SQLite API
  */
-
-import { randomHex } from '../utils.js';
 
 export const AVATARS = [
   { id: 'cowboy', emoji: '🤠', name: 'Cao Bồi Viễn Tây' },
@@ -15,27 +13,22 @@ export const AVATARS = [
   { id: 'cat', emoji: '🐱', name: 'Mèo Thần Tài' }
 ];
 
-const STORAGE_KEY = 'pokermon_user_profile';
+const STORAGE_KEY = 'pokermon_session_v2';
 
 export class AuthManager {
   constructor() {
-    this.currentUser = this.loadUser();
+    this.currentUser = this.loadLocalSession();
   }
 
-  loadUser() {
+  loadLocalSession() {
     try {
-      const data = localStorage.getItem(STORAGE_KEY);
-      if (data) {
-        const user = JSON.parse(data);
-        // Hồ sơ cũ chưa có token bí mật -> cấp mới để xác thực với server
-        if (user && !user.token) {
-          user.token = randomHex(24);
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(user));
-        }
-        return user;
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.id && parsed.token) return parsed;
       }
     } catch (e) {
-      console.warn('Cannot load user profile', e);
+      console.warn('Cannot load session', e);
     }
     return null;
   }
@@ -43,106 +36,153 @@ export class AuthManager {
   saveUser(user) {
     this.currentUser = user;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(user));
+      if (user) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(user));
+      } else {
+        localStorage.removeItem(STORAGE_KEY);
+      }
     } catch (e) {
-      console.warn('Cannot save user profile', e);
+      console.warn('Cannot save session', e);
     }
   }
 
-  login(username, avatarEmoji = '🤠', password = '') {
-    const trimmed = (username || '').trim() || 'Người chơi VIP';
-    let user = this.loadUser();
-
-    if (!user || user.username !== trimmed) {
-      user = {
-        id: `user_${randomHex(8)}`,
-        token: randomHex(24), // bí mật phía client, server dùng để xác thực mọi thao tác
-        username: trimmed,
-        avatar: avatarEmoji,
-        chips: 10000,
-        createdAt: new Date().toISOString(),
-        lastDailyBonus: null,
-        stats: {
-          handsPlayed: 0,
-          handsWon: 0,
-          totalEarnings: 0,
-          biggestPotWon: 0,
-          bestHand: 'Chưa có'
+  /** Làm mới thông tin người chơi từ SQLite bằng token đã lưu */
+  async restoreSession() {
+    if (!this.currentUser || !this.currentUser.token) return null;
+    try {
+      const res = await fetch(`/api/auth/me?token=${encodeURIComponent(this.currentUser.token)}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && data.user) {
+          const merged = { ...data.user, token: this.currentUser.token };
+          this.saveUser(merged);
+          return merged;
         }
-      };
-    } else {
-      user.avatar = avatarEmoji;
+      }
+    } catch (e) {
+      console.warn('Could not refresh session from server', e);
+      return this.currentUser;
     }
-
-    this.saveUser(user);
-    return user;
+    this.saveUser(null);
+    return null;
   }
 
-  quickGuestLogin() {
-    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+  async fetchCaptcha() {
+    const res = await fetch('/api/auth/captcha');
+    const data = await res.json().catch(() => ({ success: false }));
+    return data;
+  }
+
+  async register(username, password, avatarEmoji = '🤠', inviteCode = '') {
+    const res = await fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password, avatar: avatarEmoji, inviteCode })
+    });
+    const data = await res.json().catch(() => ({ success: false, reason: 'Lỗi kết nối máy chủ.' }));
+    if (res.ok && data.success) {
+      const sessionUser = { ...data.user, token: data.token };
+      this.saveUser(sessionUser);
+      return { success: true, user: sessionUser };
+    }
+    return { success: false, reason: data.reason || 'Đăng ký thất bại.' };
+  }
+
+  async login(username, password, captchaId = '', captchaCode = '') {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password, captchaId, captchaCode })
+    });
+    const data = await res.json().catch(() => ({ success: false, reason: 'Lỗi kết nối máy chủ.' }));
+    if (res.ok && data.success) {
+      const sessionUser = { ...data.user, token: data.token };
+      this.saveUser(sessionUser);
+      return { success: true, user: sessionUser };
+    }
+    return {
+      success: false,
+      reason: data.reason || 'Đăng nhập thất bại.',
+      retryAfterSec: data.retryAfterSec || 0,
+      captchaInvalid: !!data.captchaInvalid
+    };
+  }
+
+  async quickGuestLogin() {
     const randomAvatar = AVATARS[Math.floor(Math.random() * AVATARS.length)].emoji;
-    return this.login(`Khách_${randomSuffix}`, randomAvatar);
+    const res = await fetch('/api/auth/guest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ avatar: randomAvatar })
+    });
+    const data = await res.json().catch(() => ({ success: false, reason: 'Lỗi kết nối máy chủ.' }));
+    if (res.ok && data.success) {
+      const sessionUser = { ...data.user, token: data.token };
+      this.saveUser(sessionUser);
+      return { success: true, user: sessionUser };
+    }
+    return { success: false, reason: data.reason || 'Không thể tạo tài khoản khách.' };
   }
 
   logout() {
-    // We can keep data or clear session
-    this.currentUser = null;
+    this.saveUser(null);
   }
 
   updateChips(delta) {
     if (!this.currentUser) return;
-    this.currentUser.chips = Math.max(0, this.currentUser.chips + delta);
+    this.currentUser.chips = Math.max(0, (this.currentUser.chips || 0) + delta);
     this.saveUser(this.currentUser);
     return this.currentUser.chips;
   }
 
   recordHandResult({ won, winAmount = 0, handName = '' }) {
     if (!this.currentUser) return;
-    const s = this.currentUser.stats;
+    const s = this.currentUser.stats || (this.currentUser.stats = {});
     s.handsPlayed = (s.handsPlayed || 0) + 1;
     if (won) {
       s.handsWon = (s.handsWon || 0) + 1;
       s.totalEarnings = (s.totalEarnings || 0) + winAmount;
-      if (winAmount > (s.biggestPotWon || 0)) {
-        s.biggestPotWon = winAmount;
-      }
-      if (handName) {
-        s.bestHand = handName;
-      }
+      if (winAmount > (s.biggestPotWon || 0)) s.biggestPotWon = winAmount;
+      if (handName) s.bestHand = handName;
     }
     this.saveUser(this.currentUser);
   }
 
-  claimDailyBonus() {
+  async claimDailyBonus() {
     if (!this.currentUser) return { success: false, message: 'Chưa đăng nhập' };
-    const now = Date.now();
-    const oneDay = 24 * 60 * 60 * 1000;
-    const last = this.currentUser.lastDailyBonus ? new Date(this.currentUser.lastDailyBonus).getTime() : 0;
-
-    if (now - last < oneDay && this.currentUser.chips > 500) {
-      const waitHours = Math.ceil((oneDay - (now - last)) / (60 * 60 * 1000));
-      return {
-        success: false,
-        message: `Bạn đã nhận thưởng hôm nay! Quay lại sau ${waitHours} giờ.`
-      };
+    try {
+      const res = await fetch('/api/auth/daily-bonus', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: this.currentUser.id, token: this.currentUser.token })
+      });
+      const data = await res.json();
+      if (data.success && data.user) {
+        this.saveUser({ ...data.user, token: this.currentUser.token });
+      }
+      return data;
+    } catch (e) {
+      return { success: false, message: 'Không thể kết nối máy chủ.' };
     }
-
-    const bonusAmount = 5000;
-    this.currentUser.chips += bonusAmount;
-    this.currentUser.lastDailyBonus = new Date().toISOString();
-    this.saveUser(this.currentUser);
-
-    return {
-      success: true,
-      amount: bonusAmount,
-      message: `Chúc mừng! Bạn đã nhận $${bonusAmount.toLocaleString()} chips thưởng hàng ngày!`
-    };
   }
 
-  addEmergencyChips() {
+  async addEmergencyChips() {
     if (!this.currentUser) return;
-    this.currentUser.chips += 5000;
-    this.saveUser(this.currentUser);
+    try {
+      const res = await fetch('/api/auth/emergency-chips', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: this.currentUser.id, token: this.currentUser.token })
+      });
+      const data = await res.json();
+      if (data.success) {
+        this.currentUser.chips = data.chips;
+        this.saveUser(this.currentUser);
+      }
+    } catch (e) {
+      this.currentUser.chips += 5000;
+      this.saveUser(this.currentUser);
+    }
     return this.currentUser.chips;
   }
 }

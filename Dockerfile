@@ -1,5 +1,5 @@
 # ==============================================================================
-# Dockerfile for POkermon Texas Hold'em 2D Web Game
+# Dockerfile for POkermon Texas Hold'em 2D Web Game (MySQL / Amazon RDS Ready)
 # Multi-stage/Minimal production container based on Alpine Linux
 # ==============================================================================
 
@@ -15,17 +15,21 @@ RUN apk add --no-cache curl
 # Create application directory
 WORKDIR /app
 
-# Copy application manifest
+# Copy package manifest and install production dependencies (mysql2)
 COPY package.json ./
+RUN npm install --omit=dev
 
-# Copy application source code
+# Copy application source code & SQL schema
 COPY server.js ./
+COPY db.js ./
+COPY db-mysql.js ./
 COPY index.html ./
+COPY sql/ ./sql/
 COPY css/ ./css/
 COPY js/ ./js/
 
-# Set file permissions for non-root user
-RUN chown -R node:node /app
+# Ensure data directory exists for optional SQLite fallback & set permissions
+RUN mkdir -p /app/data && chown -R node:node /app
 
 # Run as unprivileged user for security compliance
 USER node
@@ -33,8 +37,8 @@ USER node
 # Expose HTTP port
 EXPOSE 3000
 
-# Container Healthcheck (polled by Docker / AWS ECS agent)
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+# Container Healthcheck (polled by Docker / AWS ECS / App Runner agent)
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD curl -f http://localhost:3000/health || exit 1
 
 # Start server
