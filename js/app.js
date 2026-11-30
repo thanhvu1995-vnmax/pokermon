@@ -64,7 +64,13 @@ class App {
   async checkInitialSession() {
     const user = await this.auth.restoreSession();
     if (user) {
-      this.showLobbyView();
+      if (this.auth.activeTournament) {
+        const t = this.auth.activeTournament;
+        showToast(`🏆 Giải đấu "${t.name}" đang diễn ra! Tự động đưa bạn vào bàn thi đấu...`, 'ok', 4200);
+        this.joinPersistentTable(t.id, t);
+      } else {
+        this.showLobbyView();
+      }
     } else {
       this.showLoginView();
     }
@@ -107,6 +113,14 @@ class App {
               <div class="input-wrapper">
                 <span class="input-icon">🔒</span>
                 <input type="password" id="input-password" placeholder="Nhập mật khẩu (tối thiểu 4 ký tự)..." minlength="4" maxlength="64" required autocomplete="${this.authTab === 'login' ? 'current-password' : 'new-password'}">
+              </div>
+            </div>
+
+            <div class="form-group" id="register-confirm-password-group" style="display: ${this.authTab === 'register' ? 'block' : 'none'};">
+              <label for="input-confirm-password">Nhập lại mật khẩu:</label>
+              <div class="input-wrapper">
+                <span class="input-icon">🔐</span>
+                <input type="password" id="input-confirm-password" placeholder="Nhập lại mật khẩu để xác nhận..." minlength="4" maxlength="64" ${this.authTab === 'register' ? 'required' : ''} autocomplete="new-password">
               </div>
             </div>
 
@@ -154,14 +168,11 @@ class App {
                 <span id="auth-submit-label">${this.authTab === 'login' ? 'ĐĂNG NHẬP' : 'TẠO TÀI KHOẢN & VÀO SẢNH'}</span>
                 <span class="arrow">➜</span>
               </button>
-              <button type="button" id="btn-quick-guest" class="btn-secondary">
-                ⚡ Chơi Nhanh Dưới Dạng Khách
-              </button>
             </div>
           </form>
 
           <footer class="login-footer">
-            <span>Lưu trữ dữ liệu người chơi & lịch sử giải đấu trên SQLite Database</span>
+            <span>Lưu trữ dữ liệu người chơi & lịch sử giải đấu trên MySQL Database</span>
           </footer>
         </div>
       </div>
@@ -213,6 +224,8 @@ class App {
     // Tab switching
     const tabBtns = this.appRoot.querySelectorAll('.auth-tab-btn');
     const captchaGroup = this.appRoot.querySelector('#login-captcha-group');
+    const confirmPwGroup = this.appRoot.querySelector('#register-confirm-password-group');
+    const confirmPwInput = this.appRoot.querySelector('#input-confirm-password');
     const inviteGroup = this.appRoot.querySelector('#register-invite-group');
     const avatarGroup = this.appRoot.querySelector('#register-avatar-group');
     const bonusBadge = this.appRoot.querySelector('#register-bonus-badge');
@@ -223,10 +236,15 @@ class App {
         tabBtns.forEach((b) => b.classList.toggle('active', b === btn));
         const isReg = this.authTab === 'register';
         captchaGroup.style.display = isReg ? 'none' : 'block';
+        if (confirmPwGroup) confirmPwGroup.style.display = isReg ? 'block' : 'none';
         inviteGroup.style.display = isReg ? 'block' : 'none';
         avatarGroup.style.display = isReg ? 'block' : 'none';
         bonusBadge.style.display = isReg ? 'flex' : 'none';
         if (captchaInput) captchaInput.required = !isReg;
+        if (confirmPwInput) {
+          confirmPwInput.required = isReg;
+          if (!isReg) confirmPwInput.value = '';
+        }
         if (inviteInput) inviteInput.required = isReg;
         if (!lockTimer) {
           submitLabel.textContent = isReg ? 'TẠO TÀI KHOẢN & VÀO SẢNH' : 'ĐĂNG NHẬP';
@@ -252,6 +270,14 @@ class App {
       if (lockTimer) return;
       const username = this.appRoot.querySelector('#input-username').value;
       const password = this.appRoot.querySelector('#input-password').value;
+      if (this.authTab === 'register') {
+        const confirmPw = confirmPwInput ? confirmPwInput.value : '';
+        if (password !== confirmPw) {
+          showToast('Mật khẩu nhập lại không khớp! Vui lòng kiểm tra lại.', 'warn', 3800);
+          if (confirmPwInput) confirmPwInput.focus();
+          return;
+        }
+      }
       const submitBtn = this.appRoot.querySelector('#btn-auth-submit');
       submitBtn.disabled = true;
 
@@ -261,8 +287,13 @@ class App {
 
       if (res.success) {
         sound.playWinFanfare();
-        showToast(this.authTab === 'register' ? `🎉 Chào mừng ${res.user.username}!` : `👋 Chào mừng trở lại, ${res.user.username}!`, 'ok');
-        this.showLobbyView();
+        if (res.activeTournament) {
+          showToast(`🏆 Giải đấu "${res.activeTournament.name}" đã bắt đầu! Chuyển thẳng vào bàn thi đấu...`, 'ok', 4500);
+          this.joinPersistentTable(res.activeTournament.id, res.activeTournament);
+        } else {
+          showToast(this.authTab === 'register' ? `🎉 Chào mừng ${res.user.username}!` : `👋 Chào mừng trở lại, ${res.user.username}!`, 'ok');
+          this.showLobbyView();
+        }
       } else {
         showToast(res.reason || 'Đăng nhập thất bại.', 'warn', 4200);
         if (res.retryAfterSec && res.retryAfterSec > 0) {
@@ -274,17 +305,6 @@ class App {
             if (captchaInput) captchaInput.focus();
           }
         }
-      }
-    });
-
-    // Quick guest
-    this.appRoot.querySelector('#btn-quick-guest').addEventListener('click', async () => {
-      const res = await this.auth.quickGuestLogin();
-      if (res.success) {
-        sound.playChipClick();
-        this.showLobbyView();
-      } else {
-        showToast(res.reason || 'Không thể vào dạng khách.', 'warn');
       }
     });
   }
@@ -304,7 +324,7 @@ class App {
     let leaderboard = LEADERBOARD_DATA;
     try {
       const [roomsRes, lbRes] = await Promise.all([
-        fetch('/api/rooms'),
+        fetch(`/api/rooms?userId=${encodeURIComponent(user.id)}`),
         fetch('/api/leaderboard')
       ]);
       if (roomsRes.ok) {
@@ -347,6 +367,9 @@ class App {
             ` : ''}
             <button id="btn-my-profile" class="btn-logout" title="Xem hồ sơ người chơi">
               <span>👤 Hồ Sơ</span>
+            </button>
+            <button id="btn-account-settings" class="btn-logout" title="Thay đổi thông tin & mật khẩu">
+              <span>⚙️ Tài Khoản</span>
             </button>
             <button id="btn-daily-bonus" class="btn-bonus" title="Nhận thưởng hàng ngày">
               <span>🎁</span> Nhận Thưởng
@@ -399,14 +422,39 @@ class App {
               ${rooms.map(room => {
                 const locked = !!room.isLocked;
                 const isTour = !!room.isTournament;
+                const isReg = !!room.isRegistered;
+                const regCount = room.registeredCount ?? 0;
                 const cantAfford = !isTour && user.chips < room.minBuyIn;
-                const btnDisabled = locked || cantAfford;
-                const btnLabel = locked
-                  ? '🔒 Đang Thi Đấu (Đã Khóa)'
-                  : (cantAfford ? 'Không đủ chip' : (isTour ? 'Vào Chờ Giải Đấu ➜' : 'Tham Gia Bàn ➜'));
+
+                let actionsHtml = '';
+                if (isTour && !locked) {
+                  actionsHtml = `
+                    <div class="tour-card-actions">
+                      ${isReg
+                        ? `<button class="btn-unregister-tour" data-room-id="${room.id}">✅ Đã Đăng Ký (Hủy)</button>`
+                        : `<button class="btn-register-tour" data-room-id="${room.id}">📝 Đăng Ký Giải Đấu</button>`
+                      }
+                      <button class="btn-join-room btn-join-room-secondary" data-room-id="${room.id}">🚪 Vào Phòng Chờ</button>
+                    </div>`;
+                } else if (isTour && locked && isReg) {
+                  actionsHtml = `
+                    <button class="btn-join-room" data-room-id="${room.id}">
+                      🏆 Vào Bàn Thi Đấu Ngay ➜
+                    </button>`;
+                } else {
+                  const btnDisabled = locked || cantAfford;
+                  const btnLabel = locked
+                    ? '🔒 Đang Thi Đấu (Đã Khóa)'
+                    : (cantAfford ? 'Không đủ chip' : 'Tham Gia Bàn ➜');
+                  actionsHtml = `
+                    <button class="btn-join-room ${btnDisabled ? 'disabled' : ''}" data-room-id="${room.id}" ${locked ? 'disabled' : ''}>
+                      ${btnLabel}
+                    </button>`;
+                }
+
                 return `
                 <div class="room-card glass-panel" data-room-id="${room.id}" style="--accent: ${room.accentColor || '#3b82f6'}">
-                  <div class="room-badge">${locked ? '🔒 Đang Thi Đấu' : (room.badge || 'Bàn Đang Hoạt Động')}</div>
+                  <div class="room-badge">${locked ? (isReg ? '🏆 Đang Đấu (Có Bạn)' : '🔒 Đang Thi Đấu') : (isTour ? (isReg ? '✅ Đã Đăng Ký' : '📝 Mở Đăng Ký') : (room.badge || 'Bàn Đang Hoạt Động'))}</div>
                   <div class="room-top">
                     <span class="room-icon">${room.icon || '🎰'}</span>
                     <div class="room-info">
@@ -421,14 +469,14 @@ class App {
                       <span class="stat-val">${isTour ? `100 BB ($${(room.bigBlind * 100).toLocaleString()})` : `$${room.minBuyIn.toLocaleString()}`}</span>
                     </div>
                     <div class="stat-item">
-                      <span class="stat-label">Người chơi:</span>
-                      <span class="stat-val">${room.humanCount !== undefined ? `${room.humanCount} người thật` : 'Online'} (${room.activePlayers ?? 0}/${room.maxSeats || 11} ghế)</span>
+                      <span class="stat-label">${isTour ? 'Đăng ký / Trong bàn:' : 'Người chơi:'}</span>
+                      <span class="stat-val">${isTour
+                        ? `<strong>${regCount}/${room.maxSeats || 11}</strong> đăng ký (${room.activePlayers ?? 0} đang ngồi)`
+                        : `${room.humanCount !== undefined ? `${room.humanCount} người thật` : 'Online'} (${room.activePlayers ?? 0}/${room.maxSeats || 11} ghế)`}</span>
                     </div>
                   </div>
 
-                  <button class="btn-join-room ${btnDisabled ? 'disabled' : ''}" data-room-id="${room.id}" ${locked ? 'disabled' : ''}>
-                    ${btnLabel}
-                  </button>
+                  ${actionsHtml}
                 </div>`;
               }).join('')}
             </div>
@@ -577,6 +625,10 @@ class App {
     if (btnMyProfile) {
       btnMyProfile.addEventListener('click', () => this.openPlayerProfileModal(this.auth.currentUser.id));
     }
+    const btnAccountSettings = this.appRoot.querySelector('#btn-account-settings');
+    if (btnAccountSettings) {
+      btnAccountSettings.addEventListener('click', () => this.openAccountSettingsModal());
+    }
     this.appRoot.querySelectorAll('.leader-clickable').forEach((row) => {
       row.addEventListener('click', () => this.openPlayerProfileModal(row.dataset.userId));
     });
@@ -598,6 +650,39 @@ class App {
       }
     });
 
+    // Tournament pre-registration buttons
+    this.appRoot.querySelectorAll('.btn-register-tour').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        const roomId = btn.dataset.roomId;
+        const res = await this.api(`${roomId}/register-tournament`);
+        if (res.success) {
+          sound.playWinFanfare();
+          showToast('📝 Đã đăng ký giải đấu! Khi chủ phòng bắt đầu, bạn sẽ tự động được xếp chỗ & chuyển vào bàn khi đăng nhập.', 'ok', 4500);
+          this.showLobbyView();
+        } else {
+          showToast(res.reason || 'Không thể đăng ký giải đấu.', 'warn');
+          btn.disabled = false;
+        }
+      });
+    });
+
+    this.appRoot.querySelectorAll('.btn-unregister-tour').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        const roomId = btn.dataset.roomId;
+        const res = await this.api(`${roomId}/unregister-tournament`);
+        if (res.success) {
+          sound.playChipClick();
+          showToast('Đã hủy đăng ký giải đấu.', 'info');
+          this.showLobbyView();
+        } else {
+          showToast(res.reason || 'Không thể hủy đăng ký.', 'warn');
+          btn.disabled = false;
+        }
+      });
+    });
+
     // Join room buttons
     const joinButtons = this.appRoot.querySelectorAll('.btn-join-room');
     joinButtons.forEach(btn => {
@@ -605,7 +690,7 @@ class App {
         const roomId = btn.dataset.roomId;
         const room = rooms.find(r => r.id === roomId) || DEFAULT_ROOMS.find(r => r.id === roomId);
         if (!room) return;
-        if (room.isLocked) {
+        if (room.isLocked && !room.isRegistered) {
           showToast('🔒 Phòng đang bị khóa vì giải đấu đang diễn ra!', 'warn');
           return;
         }
@@ -984,15 +1069,25 @@ class App {
           }).join('')
         : '<div style="font-size:0.8rem; color:var(--text-dim); text-align:center; padding: 10px;">Chưa tham gia giải đấu nào.</div>';
 
+      const isMe = this.auth.currentUser && this.auth.currentUser.id === p.id;
+      const personalRows = [
+        p.fullName ? `<div><strong>Họ tên:</strong> ${escapeHtml(p.fullName)}</div>` : '',
+        p.email ? `<div><strong>Email:</strong> ${escapeHtml(p.email)}</div>` : '',
+        p.dateOfBirth ? `<div><strong>Ngày sinh:</strong> ${escapeHtml(p.dateOfBirth)}</div>` : ''
+      ].filter(Boolean).join('');
+
       body.innerHTML = `
         <div class="profile-header-box">
           <div class="user-avatar-badge" style="width:56px; height:56px; font-size:2rem;">${escapeHtml(p.avatar)}</div>
-          <div>
+          <div style="flex:1; min-width:0;">
             <div style="font-size:1.15rem; font-weight:800;">${escapeHtml(p.username)}</div>
-            <div style="font-size:0.78rem; color:var(--text-muted);">${p.isGuest ? 'Tài khoản Khách' : 'Thành viên chính thức'} • Tham gia: ${joinedStr}</div>
+            <div style="font-size:0.78rem; color:var(--text-muted);">${p.role === 'admin' ? '🛡️ Quản trị viên (Admin)' : 'Thành viên chính thức'} • Tham gia: ${joinedStr}</div>
             <div style="font-size:0.95rem; font-weight:800; color:var(--gold-primary); margin-top:2px;">💰 $${(p.chips || 0).toLocaleString()} chips</div>
           </div>
+          ${isMe ? `<button type="button" id="btn-profile-edit" class="btn-secondary" style="padding:7px 12px; font-size:0.78rem; white-space:nowrap;">⚙️ Sửa</button>` : ''}
         </div>
+
+        ${personalRows ? `<div class="profile-personal-box">${personalRows}</div>` : ''}
 
         <div class="stats-grid" style="margin-top:14px;">
           <div class="stat-box"><span class="stat-number">${s.handsPlayed || 0}</span><span class="stat-text">Ván đã chơi</span></div>
@@ -1008,6 +1103,14 @@ class App {
         <div style="font-size:0.82rem; font-weight:700; color:var(--gold-primary); margin-bottom:6px;">🏆 Giải Đấu Đã Tham Gia Gần Đây:</div>
         <div class="profile-tour-list">${toursHtml}</div>
       `;
+
+      const editBtn = body.querySelector('#btn-profile-edit');
+      if (editBtn) {
+        editBtn.addEventListener('click', () => {
+          close();
+          this.openAccountSettingsModal();
+        });
+      }
     } catch (e) {
       overlay.querySelector('#profile-modal-body').innerHTML = '<div style="text-align:center; padding:20px; color:#fca5a5;">Lỗi kết nối máy chủ.</div>';
     }
@@ -1197,6 +1300,160 @@ class App {
     });
 
     loadInvites();
+  }
+
+  // ==========================================
+  // MODAL: THAY ĐỔI THÔNG TIN CÁ NHÂN & ĐỔI MẬT KHẨU
+  // ==========================================
+  openAccountSettingsModal(initialTab = 'profile') {
+    const user = this.auth.currentUser;
+    if (!user) return;
+
+    let overlay = document.getElementById('global-account-settings-modal');
+    if (overlay) overlay.remove();
+
+    let chosenAvatar = user.avatar || '🤠';
+    const dobValue = user.dateOfBirth ? String(user.dateOfBirth).slice(0, 10) : '';
+
+    overlay = document.createElement('div');
+    overlay.id = 'global-account-settings-modal';
+    overlay.className = 'modal-overlay';
+    overlay.innerHTML = `
+      <div class="modal-card glass-panel" style="max-width: 520px; max-height: 90dvh; display:flex; flex-direction:column;">
+        <div class="modal-header">
+          <h3>⚙️ Cài Đặt Tài Khoản (${escapeHtml(user.username)})</h3>
+          <button class="btn-close-modal" id="btn-close-account-settings">✕</button>
+        </div>
+        <div class="modal-body" style="overflow-y:auto;">
+          <div class="auth-tabs" style="margin-bottom: 14px;">
+            <button type="button" class="auth-tab-btn ${initialTab === 'profile' ? 'active' : ''}" data-stab="profile">👤 Thông Tin Cá Nhân</button>
+            <button type="button" class="auth-tab-btn ${initialTab === 'password' ? 'active' : ''}" data-stab="password">🔒 Đổi Mật Khẩu</button>
+          </div>
+
+          <form id="account-profile-form" style="display:${initialTab === 'profile' ? 'flex' : 'none'}; flex-direction:column; gap:12px;">
+            <div class="form-group">
+              <label for="acc-full-name">Họ và tên:</label>
+              <input type="text" id="acc-full-name" placeholder="Nhập họ và tên của bạn..." maxlength="80" value="${escapeHtml(user.fullName || '')}">
+            </div>
+            <div class="form-group">
+              <label for="acc-email">Email:</label>
+              <input type="email" id="acc-email" placeholder="vd: player@example.com" maxlength="120" value="${escapeHtml(user.email || '')}">
+            </div>
+            <div class="form-group">
+              <label for="acc-dob">Ngày sinh:</label>
+              <input type="date" id="acc-dob" value="${escapeHtml(dobValue)}">
+            </div>
+            <div class="form-group">
+              <label>Hình đại diện (Avatar):</label>
+              <div class="avatar-selector-grid" id="acc-avatar-grid">
+                ${AVATARS.map((av) => `
+                  <button type="button" class="avatar-opt-btn ${av.emoji === chosenAvatar ? 'selected' : ''}" data-emoji="${av.emoji}" title="${av.name}">
+                    <span class="opt-emoji">${av.emoji}</span>
+                    <span class="opt-name">${av.name}</span>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+            <div class="modal-footer" style="margin-top:6px;">
+              <button type="submit" class="btn-primary" id="btn-save-profile">💾 Lưu Thông Tin</button>
+            </div>
+          </form>
+
+          <form id="account-password-form" style="display:${initialTab === 'password' ? 'flex' : 'none'}; flex-direction:column; gap:12px;">
+            <div class="form-group">
+              <label for="acc-cur-pw">Mật khẩu hiện tại:</label>
+              <input type="password" id="acc-cur-pw" placeholder="Nhập mật khẩu hiện tại..." required autocomplete="current-password">
+            </div>
+            <div class="form-group">
+              <label for="acc-new-pw">Mật khẩu mới (tối thiểu 4 ký tự):</label>
+              <input type="password" id="acc-new-pw" placeholder="Nhập mật khẩu mới..." minlength="4" maxlength="64" required autocomplete="new-password">
+            </div>
+            <div class="form-group">
+              <label for="acc-confirm-pw">Xác nhận mật khẩu mới:</label>
+              <input type="password" id="acc-confirm-pw" placeholder="Nhập lại mật khẩu mới..." minlength="4" maxlength="64" required autocomplete="new-password">
+            </div>
+            <div class="modal-footer" style="margin-top:6px;">
+              <button type="submit" class="btn-primary" id="btn-save-password">🔑 Cập Nhật Mật Khẩu</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const close = () => overlay.remove();
+    overlay.querySelector('#btn-close-account-settings').addEventListener('click', close);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+
+    // Tab switching
+    const stabBtns = overlay.querySelectorAll('[data-stab]');
+    const profileForm = overlay.querySelector('#account-profile-form');
+    const pwForm = overlay.querySelector('#account-password-form');
+    stabBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const t = btn.dataset.stab;
+        stabBtns.forEach((b) => b.classList.toggle('active', b === btn));
+        profileForm.style.display = t === 'profile' ? 'flex' : 'none';
+        pwForm.style.display = t === 'password' ? 'flex' : 'none';
+      });
+    });
+
+    // Avatar selector
+    const avBtns = overlay.querySelectorAll('#acc-avatar-grid .avatar-opt-btn');
+    avBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        avBtns.forEach((b) => b.classList.remove('selected'));
+        btn.classList.add('selected');
+        chosenAvatar = btn.dataset.emoji;
+        sound.playChipClick();
+      });
+    });
+
+    // Save profile info
+    profileForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const saveBtn = overlay.querySelector('#btn-save-profile');
+      saveBtn.disabled = true;
+      const res = await this.auth.updateProfile({
+        fullName: overlay.querySelector('#acc-full-name').value.trim(),
+        email: overlay.querySelector('#acc-email').value.trim(),
+        dateOfBirth: overlay.querySelector('#acc-dob').value.trim(),
+        avatar: chosenAvatar
+      });
+      saveBtn.disabled = false;
+      if (res.success) {
+        sound.playWinFanfare();
+        showToast('✅ Đã cập nhật thông tin tài khoản thành công!', 'ok');
+        close();
+        if (this.currentView === 'LOBBY') this.showLobbyView();
+      } else {
+        showToast(res.reason || 'Không thể lưu thông tin.', 'warn');
+      }
+    });
+
+    // Change password
+    pwForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const currentPassword = overlay.querySelector('#acc-cur-pw').value;
+      const newPassword = overlay.querySelector('#acc-new-pw').value;
+      const confirmPassword = overlay.querySelector('#acc-confirm-pw').value;
+      if (newPassword !== confirmPassword) {
+        showToast('Mật khẩu xác nhận không khớp!', 'warn');
+        return;
+      }
+      const saveBtn = overlay.querySelector('#btn-save-password');
+      saveBtn.disabled = true;
+      const res = await this.auth.changePassword({ currentPassword, newPassword });
+      saveBtn.disabled = false;
+      if (res.success) {
+        sound.playWinFanfare();
+        showToast('🔒 Đã đổi mật khẩu thành công!', 'ok');
+        pwForm.reset();
+        close();
+      } else {
+        showToast(res.reason || 'Không thể đổi mật khẩu.', 'warn');
+      }
+    });
   }
 }
 

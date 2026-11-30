@@ -18,6 +18,7 @@ const STORAGE_KEY = 'pokermon_session_v2';
 export class AuthManager {
   constructor() {
     this.currentUser = this.loadLocalSession();
+    this.activeTournament = null;
   }
 
   loadLocalSession() {
@@ -46,7 +47,7 @@ export class AuthManager {
     }
   }
 
-  /** Làm mới thông tin người chơi từ SQLite bằng token đã lưu */
+  /** Làm mới thông tin người chơi từ DB bằng token đã lưu */
   async restoreSession() {
     if (!this.currentUser || !this.currentUser.token) return null;
     try {
@@ -56,6 +57,7 @@ export class AuthManager {
         if (data.success && data.user) {
           const merged = { ...data.user, token: this.currentUser.token };
           this.saveUser(merged);
+          this.activeTournament = data.activeTournament || null;
           return merged;
         }
       }
@@ -63,6 +65,7 @@ export class AuthManager {
       console.warn('Could not refresh session from server', e);
       return this.currentUser;
     }
+    this.activeTournament = null;
     this.saveUser(null);
     return null;
   }
@@ -98,7 +101,8 @@ export class AuthManager {
     if (res.ok && data.success) {
       const sessionUser = { ...data.user, token: data.token };
       this.saveUser(sessionUser);
-      return { success: true, user: sessionUser };
+      this.activeTournament = data.activeTournament || null;
+      return { success: true, user: sessionUser, activeTournament: this.activeTournament };
     }
     return {
       success: false,
@@ -108,23 +112,55 @@ export class AuthManager {
     };
   }
 
-  async quickGuestLogin() {
-    const randomAvatar = AVATARS[Math.floor(Math.random() * AVATARS.length)].emoji;
-    const res = await fetch('/api/auth/guest', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ avatar: randomAvatar })
-    });
-    const data = await res.json().catch(() => ({ success: false, reason: 'Lỗi kết nối máy chủ.' }));
-    if (res.ok && data.success) {
-      const sessionUser = { ...data.user, token: data.token };
-      this.saveUser(sessionUser);
-      return { success: true, user: sessionUser };
+  async updateProfile({ fullName, email, dateOfBirth, avatar }) {
+    if (!this.currentUser) return { success: false, reason: 'Chưa đăng nhập.' };
+    try {
+      const res = await fetch('/api/auth/update-profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: this.currentUser.id,
+          token: this.currentUser.token,
+          fullName,
+          email,
+          dateOfBirth,
+          avatar
+        })
+      });
+      const data = await res.json().catch(() => ({ success: false, reason: 'Lỗi kết nối máy chủ.' }));
+      if (res.ok && data.success && data.user) {
+        this.saveUser({ ...data.user, token: this.currentUser.token });
+        return { success: true, user: this.currentUser };
+      }
+      return { success: false, reason: data.reason || 'Không thể cập nhật thông tin.' };
+    } catch (e) {
+      return { success: false, reason: 'Lỗi kết nối máy chủ.' };
     }
-    return { success: false, reason: data.reason || 'Không thể tạo tài khoản khách.' };
+  }
+
+  async changePassword({ currentPassword, newPassword }) {
+    if (!this.currentUser) return { success: false, reason: 'Chưa đăng nhập.' };
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: this.currentUser.id,
+          token: this.currentUser.token,
+          currentPassword,
+          newPassword
+        })
+      });
+      const data = await res.json().catch(() => ({ success: false, reason: 'Lỗi kết nối máy chủ.' }));
+      if (res.ok && data.success) return { success: true };
+      return { success: false, reason: data.reason || 'Không thể đổi mật khẩu.' };
+    } catch (e) {
+      return { success: false, reason: 'Lỗi kết nối máy chủ.' };
+    }
   }
 
   logout() {
+    this.activeTournament = null;
     this.saveUser(null);
   }
 

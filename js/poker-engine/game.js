@@ -723,7 +723,7 @@ export class TexasHoldemGame {
 
     const handId = this.handCount;
     const stepDelay = 1100 / this.speedMultiplier;
-    const riverShowdownDelay = 1400 / this.speedMultiplier;
+    const riverShowdownDelay = 3500 / this.speedMultiplier; // 3.5s để phát trọn vẹn animation lật lá River 3 giây
 
     const dealNextStep = () => {
       if (this.destroyed || this.handCount !== handId) return;
@@ -877,6 +877,9 @@ export class TexasHoldemGame {
       this.recordEliminations();
     }
 
+    // Tính thời gian chờ Showdown slow-motion (lật từng người trước rồi mới hiện kết quả)
+    const showdownRevealDelay = Math.min(18000, Math.max(9500, 600 + contenders.length * 1800 + 4800));
+
     this.emit('onHandEnd', {
       winners: winnersSummary,
       communityCards: this.communityCards,
@@ -884,7 +887,8 @@ export class TexasHoldemGame {
       handNumber: this.handCount,
       startTime: this.currentHandRecord ? this.currentHandRecord.startTime : null,
       endTime: endTime,
-      showdownPlayers: showdownPlayers
+      showdownPlayers: showdownPlayers,
+      revealDurationMs: Math.round(showdownRevealDelay / this.speedMultiplier)
     });
     this.emit('onStateChange', this.getState());
 
@@ -899,13 +903,11 @@ export class TexasHoldemGame {
         if (!this.destroyed && this.stage === STAGES.HAND_OVER) {
           this.finishTournament(this.getActivePlayers()[0] || null);
         }
-      }, 4500 / this.speedMultiplier);
+      }, showdownRevealDelay / this.speedMultiplier);
       return;
     }
 
-    // Auto restart next hand after showdown reveal delay (7-10 seconds)
-    // This gives players time to see all revealed hole cards at showdown
-    const showdownRevealDelay = 8500; // 8.5s base (covers 7-10s display window)
+    // Auto restart next hand after slow-motion showdown reveal + winner banner
     this.nextHandTimerId = setTimeout(() => {
       this.nextHandTimerId = null;
       if (!this.destroyed && this.stage === STAGES.HAND_OVER) {

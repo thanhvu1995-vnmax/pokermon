@@ -63,6 +63,9 @@ if (db) db.exec(`
     password_salt TEXT NOT NULL,
     avatar TEXT NOT NULL DEFAULT '🤠',
     role TEXT NOT NULL DEFAULT 'player',
+    email TEXT,
+    full_name TEXT,
+    date_of_birth TEXT,
     chips INTEGER NOT NULL DEFAULT 10000,
     is_guest INTEGER NOT NULL DEFAULT 0,
     hands_played INTEGER NOT NULL DEFAULT 0,
@@ -149,6 +152,9 @@ function formatUserRow(row) {
     username: row.username,
     avatar: row.avatar,
     role: row.role || 'player',
+    email: row.email || '',
+    fullName: row.full_name || '',
+    dateOfBirth: row.date_of_birth || '',
     chips: row.chips,
     isGuest: !!row.is_guest,
     createdAt: row.created_at,
@@ -327,6 +333,54 @@ export async function updateUserAvatar(userId, avatar) {
   db.prepare('UPDATE users SET avatar = ? WHERE id = ?').run(avatar, userId);
   const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
   return formatUserRow(row);
+}
+
+export async function updateUserProfileInfo(userId, { fullName, email, dateOfBirth, avatar }) {
+  if (mysqlAdapter) return mysqlAdapter.updateUserProfileInfo(userId, { fullName, email, dateOfBirth, avatar });
+  const cleanFullName = String(fullName || '').trim().slice(0, 80) || null;
+  const cleanEmail = String(email || '').trim().slice(0, 120) || null;
+  const cleanDob = String(dateOfBirth || '').trim() || null;
+  const cleanAvatar = String(avatar || '').trim().slice(0, 12) || null;
+
+  if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return { success: false, reason: 'Địa chỉ email không hợp lệ.' };
+  }
+  if (cleanDob && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDob)) {
+    return { success: false, reason: 'Ngày sinh không đúng định dạng (YYYY-MM-DD).' };
+  }
+
+  if (cleanAvatar) {
+    db.prepare('UPDATE users SET full_name = ?, email = ?, date_of_birth = ?, avatar = ? WHERE id = ?')
+      .run(cleanFullName, cleanEmail, cleanDob, cleanAvatar, userId);
+  } else {
+    db.prepare('UPDATE users SET full_name = ?, email = ?, date_of_birth = ? WHERE id = ?')
+      .run(cleanFullName, cleanEmail, cleanDob, userId);
+  }
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  return { success: true, user: formatUserRow(row) };
+}
+
+export async function changeUserPassword(userId, { currentPassword, newPassword }) {
+  if (mysqlAdapter) return mysqlAdapter.changeUserPassword(userId, { currentPassword, newPassword });
+  if (!currentPassword || !newPassword) {
+    return { success: false, reason: 'Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới.' };
+  }
+  if (String(newPassword).length < 4) {
+    return { success: false, reason: 'Mật khẩu mới phải có ít nhất 4 ký tự.' };
+  }
+  const row = db.prepare('SELECT password_hash, password_salt FROM users WHERE id = ?').get(userId);
+  if (!row) return { success: false, reason: 'Không tìm thấy tài khoản.' };
+
+  const expected = Buffer.from(row.password_hash, 'hex');
+  const actual = Buffer.from(hashPassword(currentPassword, row.password_salt), 'hex');
+  if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+    return { success: false, reason: 'Mật khẩu hiện tại không chính xác.' };
+  }
+
+  const newSalt = crypto.randomBytes(16).toString('hex');
+  const newHash = hashPassword(newPassword, newSalt);
+  db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?').run(newHash, newSalt, userId);
+  return { success: true };
 }
 
 export async function updateUserChips(userId, chips) {
