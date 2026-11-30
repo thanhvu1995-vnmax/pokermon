@@ -266,6 +266,8 @@ class PokerRoom {
     this.clients = new Map();
     // userId -> timestamp hết hạn cấm (bị kick)
     this.banned = new Map();
+    // Danh sách người chơi đăng ký trước cho bàn Tournament (userId -> { id, username, avatar, registeredAt })
+    this.registeredPlayers = new Map();
 
     this.game = new TexasHoldemGame({
       name: this.name,
@@ -412,7 +414,11 @@ class PokerRoom {
         userSeatIndex: mine,
         isOwner: this.ownerId === userId,
         isCustomRoom: this.isCustomRoom,
-        isLocked: this.isLocked
+        isLocked: this.isLocked,
+        registeredPlayers: [...this.registeredPlayers.values()].map((rp) => ({
+          ...rp,
+          online: this.clients.has(rp.id)
+        }))
       });
     }
   }
@@ -427,12 +433,64 @@ class PokerRoom {
     return true;
   }
 
+  /** Đăng ký trước để tham gia bàn giải đấu Tournament */
+  registerPlayer(user) {
+    if (!this.isTournament) {
+      return { success: false, reason: 'Bàn này không phải bàn giải đấu.' };
+    }
+    if (this.isLocked || this.game.tournamentStatus !== 'WAITING_START') {
+      return { success: false, reason: 'Giải đấu đã bắt đầu hoặc đã kết thúc, không thể đăng ký thêm.' };
+    }
+    if (this.isBanned(user.id)) {
+      return { success: false, reason: 'Bạn đang bị tạm chặn tham gia bàn này.' };
+    }
+    if (this.registeredPlayers.has(user.id)) {
+      return { success: true, alreadyRegistered: true, registeredCount: this.registeredPlayers.size };
+    }
+    if (this.registeredPlayers.size >= this.maxSeats) {
+      return { success: false, reason: `Giải đấu đã đủ ${this.maxSeats}/${this.maxSeats} người đăng ký!` };
+    }
+    this.touch();
+    this.registeredPlayers.set(user.id, {
+      id: user.id,
+      username: user.username,
+      avatar: user.avatar || '🤠',
+      registeredAt: new Date().toISOString()
+    });
+    this.game.log(`📝 ${user.username} đã đăng ký tham gia giải đấu (${this.registeredPlayers.size}/${this.maxSeats}).`, 'join');
+    this.broadcastState();
+    return { success: true, registeredCount: this.registeredPlayers.size };
+  }
+
+  /** Hủy đăng ký giải đấu trước khi bắt đầu */
+  unregisterPlayer(userId) {
+    if (!this.isTournament || this.isLocked || this.game.tournamentStatus !== 'WAITING_START') {
+      return { success: false, reason: 'Không thể hủy đăng ký sau khi giải đấu đã bắt đầu.' };
+    }
+    const existing = this.registeredPlayers.get(userId);
+    if (!existing) return { success: true };
+    this.registeredPlayers.delete(userId);
+    this.game.log(`❌ ${existing.username} đã hủy đăng ký giải đấu.`, 'leave');
+    this.broadcastState();
+    return { success: true, registeredCount: this.registeredPlayers.size };
+  }
+
   /**
    * Cho người chơi ngồi vào bàn. Trả về seatIndex, -1 nếu bàn đầy, -2 nếu phòng đã khóa (tour đang chạy).
    */
   joinPlayer(user) {
     this.touch();
     if (this.isCustomRoom && !this.ownerId) this.ownerId = user.id;
+
+    // Nếu là bàn giải đấu chưa khóa, tự động đưa vào danh sách đăng ký
+    if (this.isTournament && !this.isLocked && !this.registeredPlayers.has(user.id) && this.registeredPlayers.size < this.maxSeats) {
+      this.registeredPlayers.set(user.id, {
+        id: user.id,
+        username: user.username,
+        avatar: user.avatar || '🤠',
+        registeredAt: new Date().toISOString()
+      });
+    }
 
     let seatIndex = this.game.seats.findIndex((p) => p && p.id === user.id);
 
@@ -472,7 +530,11 @@ class PokerRoom {
     return seatIndex;
   }
 
-  /** Chủ phòng ấn bắt đầu giải đấu: cấp 100 BB cho mỗi người, khóa phòng và chia ván 1 */
+  /**
+   * Chủ phòng ấn bắt đầu giải đấu:
+   * - Tự động xếp ghế cho tất cả người chơi đã đăng ký trước (kể cả chưa vào bàn / chưa online)
+   * - Cấp 100 BB cho mỗi người, khóa phòng và chia ván 1
+   */
   startTournament(requestingUserId) {
     if (!this.isTournament) {
       return { success: false, reason: 'Bàn này không phải chế độ giải đấu.' };
@@ -481,6 +543,25 @@ class PokerRoom {
       return { success: false, reason: 'Chỉ chủ phòng mới có quyền bắt đầu giải đấu.' };
     }
     this.touch();
+
+    // Xếp slot ghế trên bàn cho tất cả player đã đăng ký nhưng chưa vào bàn
+    const startStack = this.game.initialBigBlind * 100;
+    for (const rp of this.registeredPlayers.values()) {
+      const alreadySeated = this.game.seats.some((p) => p && p.id === rp.id);
+      if (!alreadySeated) {
+        const emptySeat = this.game.seats.findIndex((p) => !p);
+        if (emptySeat !== -1) {
+          this.game.sitPlayer(emptySeat, {
+            id: rp.id,
+            name: rp.username,
+            avatar: rp.avatar || '🤠',
+            chips: startStack,
+            isBot: false
+          });
+        }
+      }
+    }
+
     const res = this.game.startTournament();
     if (res.success) {
       this.isLocked = true;
@@ -522,6 +603,12 @@ class PokerRoom {
     clearTimeout(client.timer);
     this.clients.delete(userId);
     this.touch();
+
+    // Trong giải đấu đang chạy: GIỮ NGUYÊN ghế & chip của người chơi để khi đăng nhập lại sẽ vào đúng slot thi đấu
+    if (this.isTournament && this.game.tournamentStatus === 'RUNNING') {
+      this.broadcastState();
+      return;
+    }
 
     const seatIndex = client.seatIndex;
     if (seatIndex !== -1 && this.game.seats[seatIndex] && this.game.seats[seatIndex].id === userId) {
@@ -751,9 +838,10 @@ class RoomManager {
     return { rooms: this.rooms.size, players };
   }
 
-  getAllRoomsSummary() {
+  getAllRoomsSummary(forUserId = null) {
     const list = [];
     for (const r of this.rooms.values()) {
+      const isRegistered = !!(forUserId && (r.registeredPlayers.has(forUserId) || r.game.seats.some((s) => s && s.id === forUserId)));
       list.push({
         id: r.id,
         name: r.name,
@@ -772,10 +860,32 @@ class RoomManager {
         isTournament: r.isTournament,
         isLocked: r.isLocked,
         tournamentStatus: r.game.tournamentStatus,
-        blindLevel: r.game.blindLevel
+        blindLevel: r.game.blindLevel,
+        registeredCount: r.registeredPlayers.size,
+        isRegistered
       });
     }
     return list;
+  }
+
+  /** Tìm bàn giải đấu đang diễn ra mà userId đã đăng ký/đang có slot để tự động chuyển vào khi đăng nhập */
+  findActiveTournamentForUser(userId) {
+    if (!userId) return null;
+    for (const r of this.rooms.values()) {
+      if (r.isTournament && r.game.tournamentStatus === 'RUNNING') {
+        const hasSlot = r.registeredPlayers.has(userId) || r.game.seats.some((s) => s && s.id === userId);
+        if (hasSlot) {
+          return {
+            id: r.id,
+            name: r.name,
+            gameMode: r.gameMode,
+            smallBlind: r.smallBlind,
+            bigBlind: r.bigBlind
+          };
+        }
+      }
+    }
+    return null;
   }
 }
 
@@ -904,7 +1014,53 @@ const server = http.createServer(async (req, res) => {
         reason: `${result.reason} Hệ thống tạm khóa đăng nhập ${retryAfterSec} giây.`
       });
     }
-    return sendJson(res, 200, result);
+    const activeTournament = roomManager.findActiveTournamentForUser(result.user.id);
+    return sendJson(res, 200, { ...result, activeTournament });
+  }
+
+  // POST /api/auth/guest - Đã vô hiệu hóa chế độ chơi nhanh dạng khách
+  if (req.method === 'POST' && rawUrl === '/api/auth/guest') {
+    return sendJson(res, 403, {
+      success: false,
+      reason: 'Chức năng chơi nhanh dưới dạng khách đã bị tắt. Vui lòng đăng nhập hoặc đăng ký tài khoản bằng mã mời!'
+    });
+  }
+
+  // GET /api/auth/me?token=...
+  if (req.method === 'GET' && rawUrl === '/api/auth/me') {
+    const token = params.get('token');
+    const user = await db.getUserByToken(token);
+    if (!user) return sendJson(res, 401, { success: false, reason: 'Phiên đăng nhập đã hết hạn.' });
+    const activeTournament = roomManager.findActiveTournamentForUser(user.id);
+    return sendJson(res, 200, { success: true, user, activeTournament });
+  }
+
+  // POST /api/auth/update-profile - Cập nhật Họ tên, Email, Ngày sinh, Avatar
+  if (req.method === 'POST' && rawUrl === '/api/auth/update-profile') {
+    const data = await parseJsonBody(req);
+    if (data === null) return sendJson(res, 413, { success: false, reason: 'Dữ liệu quá lớn.' });
+    const sessionUser = await db.verifySession(data.userId, data.token);
+    if (!sessionUser) return sendJson(res, 401, { success: false, reason: 'Phiên đăng nhập không hợp lệ.' });
+    const result = await db.updateUserProfileInfo(sessionUser.id, {
+      fullName: cleanText(data.fullName, 80),
+      email: cleanText(data.email, 120),
+      dateOfBirth: cleanText(data.dateOfBirth, 16),
+      avatar: cleanText(data.avatar, 12)
+    });
+    return sendJson(res, result.success ? 200 : 400, result);
+  }
+
+  // POST /api/auth/change-password - Đổi mật khẩu
+  if (req.method === 'POST' && rawUrl === '/api/auth/change-password') {
+    const data = await parseJsonBody(req);
+    if (data === null) return sendJson(res, 413, { success: false, reason: 'Dữ liệu quá lớn.' });
+    const sessionUser = await db.verifySession(data.userId, data.token);
+    if (!sessionUser) return sendJson(res, 401, { success: false, reason: 'Phiên đăng nhập không hợp lệ.' });
+    const result = await db.changeUserPassword(sessionUser.id, {
+      currentPassword: data.currentPassword,
+      newPassword: data.newPassword
+    });
+    return sendJson(res, result.success ? 200 : 400, result);
   }
 
   // ==========================================
@@ -939,21 +1095,6 @@ const server = http.createServer(async (req, res) => {
     }
     const revoked = await db.revokeInviteCode(data.code);
     return sendJson(res, 200, { success: revoked });
-  }
-
-  // POST /api/auth/guest
-  if (req.method === 'POST' && rawUrl === '/api/auth/guest') {
-    const data = await parseJsonBody(req);
-    const result = await db.createGuestUser({ avatar: cleanText(data?.avatar, 12) || '🤠' });
-    return sendJson(res, 200, result);
-  }
-
-  // GET /api/auth/me?token=...
-  if (req.method === 'GET' && rawUrl === '/api/auth/me') {
-    const token = params.get('token');
-    const user = await db.getUserByToken(token);
-    if (!user) return sendJson(res, 401, { success: false, reason: 'Phiên đăng nhập đã hết hạn.' });
-    return sendJson(res, 200, { success: true, user });
   }
 
   // POST /api/auth/daily-bonus
@@ -998,7 +1139,8 @@ const server = http.createServer(async (req, res) => {
 
   // GET /api/rooms
   if (req.method === 'GET' && rawUrl === '/api/rooms') {
-    sendJson(res, 200, { rooms: roomManager.getAllRoomsSummary(), lanIp: LAN_IP, port: PORT });
+    const forUserId = params.get('userId') || null;
+    sendJson(res, 200, { rooms: roomManager.getAllRoomsSummary(forUserId), lanIp: LAN_IP, port: PORT });
     return;
   }
 
@@ -1031,7 +1173,7 @@ const server = http.createServer(async (req, res) => {
       if (room.isBanned(userId)) {
         return sendJson(res, 403, { success: false, reason: 'Bạn đã bị chủ phòng đuổi, vui lòng thử lại sau ít phút.' });
       }
-      const alreadySeated = room.game.seats.some((p) => p && p.id === userId);
+      const alreadySeated = room.game.seats.some((p) => p && p.id === userId) || room.registeredPlayers.has(userId);
       if (room.isLocked && !alreadySeated) {
         return sendJson(res, 403, { success: false, reason: 'Phòng đang bị khóa vì giải đấu đang diễn ra!' });
       }
@@ -1138,6 +1280,13 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 200, room.kickPlayer(data.userId, data.targetUserId));
         case 'start-tournament':
           return sendJson(res, 200, room.startTournament(data.userId));
+        case 'register-tournament': {
+          const regUser = await db.verifySession(data.userId, data.token);
+          if (!regUser) return sendJson(res, 401, { success: false, reason: 'Phiên đăng nhập không hợp lệ.' });
+          return sendJson(res, 200, room.registerPlayer({ id: regUser.id, username: regUser.username, avatar: regUser.avatar }));
+        }
+        case 'unregister-tournament':
+          return sendJson(res, 200, room.unregisterPlayer(data.userId));
         default:
           return sendJson(res, 404, { success: false });
       }

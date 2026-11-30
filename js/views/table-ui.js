@@ -881,18 +881,45 @@ export class TableUI {
     }
   }
 
-  onHandEndCelebration(result) {
+  /**
+   * Kiểm tra bài trên tay có thuộc diện phát sáng vàng không:
+   * - Đôi mạnh Pre-flop / suốt ván: AA, KK, QQ (rank >= 12)
+   * - Đã chia đến lá River (5 lá chung) và hit bài quái vật: Tứ quý (id=8), Thùng phá sảnh (id=9), Sảnh chúa (id=10)
+   */
+  getGoldenCardClass(holeCards, communityCards = [], shortDeck = false, handResult = null) {
+    if (!Array.isArray(holeCards) || holeCards.length < 2) return '';
+    if (holeCards.some((c) => !c || c.facedown || !c.rank)) return '';
+
+    // 1. Đã chia đủ 5 lá (đến River) & hit Tứ quý / Thùng phá sảnh / Sảnh chúa
+    if (Array.isArray(communityCards) && communityCards.length >= 5) {
+      let evalRes = handResult;
+      if (!evalRes || !evalRes.type) {
+        try {
+          evalRes = evaluateHand([...holeCards, ...communityCards], !!shortDeck);
+        } catch (e) {
+          evalRes = null;
+        }
+      }
+      if (evalRes && evalRes.type && evalRes.type.id >= 8) {
+        return 'card-golden-aura card-monster-gold';
+      }
+    }
+
+    // 2. Bài tẩy mạnh AA, KK, QQ
+    if (holeCards[0].rank === holeCards[1].rank && holeCards[0].rank >= 12) {
+      return 'card-golden-aura card-pocket-gold';
+    }
+
+    return '';
+  }
+
+  _showWinnerBanner(result, timeStr) {
     if (!result || !result.winners || result.winners.length === 0) return;
     sound.playWinFanfare();
 
     const topWinner = result.winners[0];
     const userWon = result.winners.some(w => w.player && w.player.seatIndex === this.userSeatIndex);
 
-    // Format timestamp
-    const d = result.endTime ? new Date(result.endTime) : new Date();
-    const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')} - ${d.getDate()}/${d.getMonth()+1}/${d.getFullYear()}`;
-
-    // Update Winner Announcement Banner
     this.winnerBannerName.textContent = userWon ? '🎉 BẠN ĐÃ THẮNG!' : `🏆 ${topWinner.player.name} Thắng!`;
     this.winnerBannerHand.textContent = topWinner.handResult ? topWinner.handResult.description : 'Mọi người đã bỏ bài!';
     this.winnerBannerAmount.textContent = `+$${topWinner.amount.toLocaleString()} chips`;
@@ -900,7 +927,6 @@ export class TableUI {
       this.winnerBannerTime.textContent = `⏱️ ${timeStr} • Ván #${result.handNumber || ''}`;
     }
 
-    // Display winning cards calculated into the result
     if (this.winnerBannerCardsSection && this.winnerBannerCardsRow) {
       const cardsToDisplay = (topWinner.winningCards && topWinner.winningCards.length > 0)
         ? topWinner.winningCards
@@ -920,64 +946,88 @@ export class TableUI {
     this._later(() => {
       this.winnerBannerEl.classList.remove('animate-banner');
       this.winnerBannerEl.style.display = 'none';
-    }, 4500);
+    }, 4200);
+  }
 
-    // Reveal showdown players' hole cards and best hand combinations
+  onHandEndCelebration(result) {
+    if (!result || !result.winners || result.winners.length === 0) return;
+
+    // Format timestamp
+    const d = result.endTime ? new Date(result.endTime) : new Date();
+    const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')} - ${d.getDate()}/${d.getMonth()+1}/${d.getFullYear()}`;
+
     const showdownPlayers = result.showdownPlayers || [];
     if (showdownPlayers.length > 0) {
-      this._revealShowdownCards(showdownPlayers, result.winners || [], timeStr, result.handNumber);
+      // Vòng Showdown: Lật slow-motion bài của tất cả người chơi TRƯỚC, sau đó mới tính & hiển thị kết quả thắng!
+      this._revealShowdownCards(
+        showdownPlayers,
+        result.winners || [],
+        timeStr,
+        result.handNumber,
+        result.revealDurationMs,
+        result.communityCards || (this.lastState ? this.lastState.communityCards : []),
+        () => this._showWinnerBanner(result, timeStr)
+      );
+    } else {
+      // Thắng không cần so bài (mọi người bỏ bài) -> hiện kết quả ngay
+      this._showWinnerBanner(result, timeStr);
     }
   }
 
   /**
-   * Reveal each showdown player's hole cards with a staggered flip animation.
+   * Showdown Slow-Motion:
+   * 1. Lật chậm từng lá bài của từng người chơi tham gia showdown (0.95s / lá).
+   * 2. Sau khi tất cả đã lật bài xong mới hiện danh hiệu Thắng & bật bảng kết quả ván đấu.
    */
-  _revealShowdownCards(showdownPlayers, winners, timeStr, handNumber) {
-    // Clear any previous showdown overlay
+  _revealShowdownCards(showdownPlayers, winners, timeStr, handNumber, revealDurationMs, communityCards, onAllRevealed) {
     const existingOverlay = this.container.querySelector('#showdown-reveal-overlay');
     if (existingOverlay) existingOverlay.remove();
 
-    // Build winner id set for highlighting
     const winnerIds = new Set((winners || []).map(w => w.player && w.player.id).filter(Boolean));
+    const perPlayerMs = 1750;
+    const startDelayMs = 450;
+    const totalMs = Math.max(revealDurationMs || 9500, startDelayMs + showdownPlayers.length * perPlayerMs + 4200);
+    const shortDeck = !!(this.lastState && this.lastState.shortDeck);
 
-    // Create overlay panel
     const overlay = document.createElement('div');
     overlay.id = 'showdown-reveal-overlay';
     overlay.className = 'showdown-reveal-overlay';
     overlay.innerHTML = `
       <div class="showdown-reveal-panel">
         <div class="showdown-reveal-title">
-          <span>🃏 Kết Quả Lật Bài Showdown</span>
+          <span id="showdown-title-text">🎬 Đang Lật Bài Showdown (Slow-Motion)...</span>
           <span style="font-size: 0.75rem; color: #94a3b8; font-weight: normal; margin-left: 10px;">⏱️ ${timeStr || ''} • Ván #${handNumber || ''}</span>
         </div>
         <div class="showdown-cards-row" id="showdown-cards-row"></div>
         <div class="showdown-countdown-bar">
           <div class="showdown-countdown-fill" id="showdown-countdown-fill"></div>
         </div>
-        <div class="showdown-countdown-text" id="showdown-countdown-text">Ván mới bắt đầu sau <span id="showdown-secs">8</span>s</div>
+        <div class="showdown-countdown-text" id="showdown-countdown-text">Ván mới bắt đầu sau <span id="showdown-secs">${Math.ceil(totalMs / 1000)}</span>s</div>
       </div>
     `;
 
     this.container.querySelector('.table-screen').appendChild(overlay);
 
+    const titleTextEl = overlay.querySelector('#showdown-title-text');
     const cardsRow = overlay.querySelector('#showdown-cards-row');
     const countdownFill = overlay.querySelector('#showdown-countdown-fill');
     const secsEl = overlay.querySelector('#showdown-secs');
 
-    // Render each player slot (initially cards face-down)
-    showdownPlayers.forEach((sp, idx) => {
-      const isWinner = winnerIds.has(sp.id);
+    // Render mỗi người chơi (ban đầu úp bài, ẩn danh hiệu Thắng và tên bộ bài)
+    showdownPlayers.forEach((sp) => {
       const slotEl = document.createElement('div');
-      slotEl.className = `showdown-player-slot ${isWinner ? 'is-winner' : ''}`;
+      slotEl.className = 'showdown-player-slot';
       slotEl.dataset.playerId = sp.id;
 
-      // Cards that make up the hand
       const best5Html = (sp.handResult && sp.handResult.best5Cards && sp.handResult.best5Cards.length > 0)
-        ? `<div class="showdown-best5-tag">Bài tính vào kết quả: ${sp.handResult.best5Cards.map(c => `<span style="color:${c.suit==='h'||c.suit==='d'?'#ef4444':'#f8fafc'}; font-weight:bold;">${this.formatCardRank(c)}${c.suitInfo?c.suitInfo.symbol:(c.suit==='s'?'♠':c.suit==='h'?'♥':c.suit==='d'?'♦':'♣')}</span>`).join(' ')}</div>`
+        ? `<div class="showdown-best5-tag showdown-hidden-info">Bài tính vào kết quả: ${sp.handResult.best5Cards.map(c => `<span style="color:${c.suit==='h'||c.suit==='d'?'#ef4444':'#f8fafc'}; font-weight:bold;">${this.formatCardRank(c)}${c.suitInfo?c.suitInfo.symbol:(c.suit==='s'?'♠':c.suit==='h'?'♥':c.suit==='d'?'♦':'♣')}</span>`).join(' ')}</div>`
         : '';
 
       slotEl.innerHTML = `
-        <div class="showdown-player-name">${escapeHtml(sp.avatar || '')} ${escapeHtml(sp.name)}${isWinner ? ' 🏆 (THẮNG)' : ''}</div>
+        <div class="showdown-player-name">
+          <span>${escapeHtml(sp.avatar || '')} ${escapeHtml(sp.name)}</span>
+          <span class="showdown-win-badge" style="display:none;"> 🏆 (THẮNG)</span>
+        </div>
         <div class="showdown-hole-cards" id="showdown-cards-${sp.id}">
           ${(sp.holeCards || []).map((_, ci) => `
             <div class="poker-card card-back showdown-card-slot" data-card-idx="${ci}">
@@ -985,18 +1035,24 @@ export class TableUI {
             </div>
           `).join('')}
         </div>
-        ${sp.handResult ? `<div class="showdown-hand-label">${sp.handResult.description}</div>` : ''}
+        ${sp.handResult ? `<div class="showdown-hand-label showdown-hidden-info">${sp.handResult.description}</div>` : ''}
         ${best5Html}
       `;
       cardsRow.appendChild(slotEl);
     });
 
-    // Stagger card reveals: each player revealed 1.2s apart starting at 0.8s
+    // Lật chậm từng người chơi -> từng lá bài (slow-motion)
     showdownPlayers.forEach((sp, idx) => {
+      const playerStart = startDelayMs + idx * perPlayerMs;
+      const goldenCls = this.getGoldenCardClass(sp.holeCards, communityCards, shortDeck, sp.handResult);
+
       this._later(() => {
         if (!sp.holeCards || sp.holeCards.length === 0) return;
+        const slotEl = overlay.querySelector(`.showdown-player-slot[data-player-id="${sp.id}"]`);
         const cardSlotsContainer = overlay.querySelector(`#showdown-cards-${sp.id}`);
         if (!cardSlotsContainer) return;
+
+        if (slotEl) slotEl.classList.add('is-revealing');
 
         sp.holeCards.forEach((card, ci) => {
           this._later(() => {
@@ -1006,7 +1062,7 @@ export class TableUI {
             const suitColor = isRed ? '#dc2626' : '#0f172a';
             const rankLabel = this.formatCardRank(card);
             const suitSym = card.suitInfo ? card.suitInfo.symbol : (card.suit === 's' ? '♠' : card.suit === 'h' ? '♥' : card.suit === 'd' ? '♦' : '♣');
-            cardSlot.className = `poker-card card-front card-flip-reveal ${isRed ? 'suit-red' : 'suit-black'}`;
+            cardSlot.className = `poker-card card-front card-slowmo-flip ${isRed ? 'suit-red' : 'suit-black'} ${goldenCls}`;
             cardSlot.style.setProperty('--suit-col', suitColor);
             cardSlot.innerHTML = `
               <div class="card-corner top-left"><span class="card-rank">${rankLabel}</span></div>
@@ -1014,13 +1070,36 @@ export class TableUI {
               <div class="card-corner bottom-right"><span class="card-rank">${rankLabel}</span></div>
             `;
             sound.playCardDeal();
-          }, ci * 300);
+          }, ci * 650);
         });
-      }, 800 + idx * 1200);
+
+        // Sau khi lật xong 2 lá của người này -> hiện tên bộ bài của họ
+        this._later(() => {
+          if (slotEl) {
+            slotEl.classList.remove('is-revealing');
+            slotEl.querySelectorAll('.showdown-hidden-info').forEach((el) => el.classList.remove('showdown-hidden-info'));
+          }
+        }, 1450);
+      }, playerStart);
     });
 
-    // Countdown bar animation (8 seconds total matching server delay)
-    const totalMs = 8000;
+    // Sau khi TẤT CẢ người chơi đã lật xong -> mới tính kết quả, highlight người thắng & hiện Winner Banner!
+    const allDoneMs = startDelayMs + showdownPlayers.length * perPlayerMs + 300;
+    this._later(() => {
+      if (titleTextEl) titleTextEl.textContent = '🏆 Kết Quả Showdown';
+      showdownPlayers.forEach((sp) => {
+        if (!winnerIds.has(sp.id)) return;
+        const slotEl = overlay.querySelector(`.showdown-player-slot[data-player-id="${sp.id}"]`);
+        if (slotEl) {
+          slotEl.classList.add('is-winner');
+          const badge = slotEl.querySelector('.showdown-win-badge');
+          if (badge) badge.style.display = 'inline';
+        }
+      });
+      if (typeof onAllRevealed === 'function') onAllRevealed();
+    }, allDoneMs);
+
+    // Countdown bar animation matching server delay
     const startTime = Date.now();
     const countdownInterval = this._every(() => {
       const elapsed = Date.now() - startTime;
@@ -1034,12 +1113,12 @@ export class TableUI {
       }
     }, 200);
 
-    // Safety cleanup after 9s
+    // Safety cleanup
     this._later(() => {
       this._clearEvery(countdownInterval);
       const el = this.container.querySelector('#showdown-reveal-overlay');
       if (el) el.remove();
-    }, 9000);
+    }, totalMs + 1000);
   }
 
   renderGameState(state) {
@@ -1069,25 +1148,33 @@ export class TableUI {
       }
     }
 
-    // Tournament Pre-Start Waiting Panel
+    // Tournament Pre-Start Waiting Panel (Hỗ trợ đăng ký trước)
     if (this.tourWaitingPanel) {
       if (state.isTournament && state.tournamentStatus === 'WAITING_START') {
         const seatedCount = (state.seats || []).filter(Boolean).length;
+        const regList = Array.isArray(state.registeredPlayers) ? state.registeredPlayers : [];
+        const totalReady = Math.max(seatedCount, regList.length);
         const maxSeats = (state.seats || []).length;
         const startStack = (state.initialBigBlind || state.bigBlind) * 100;
         this.tourWaitingTitle.textContent = state.shortDeck
           ? '🔥 SHORT DECK TOURNAMENT (36 LÁ)'
           : '🏆 GIẢI ĐẤU POKER TOURNAMENT';
         this.tourWaitingMeta.textContent =
-          `Cấp $${startStack.toLocaleString()} chips (100 BB) • Blinds đầu $${state.smallBlind}/$${state.bigBlind} (x2 mỗi vòng Dealer) • Phòng khóa khi bắt đầu`;
-        this.tourWaitingCount.textContent = `Người chơi đã sẵn sàng: ${seatedCount} / ${maxSeats}`;
+          `Cấp $${startStack.toLocaleString()} chips (100 BB) • Blinds đầu $${state.smallBlind}/$${state.bigBlind} (x2 mỗi vòng Dealer) • Player đã đăng ký chưa vào bàn vẫn được xếp slot!`;
+
+        const regPills = regList.map((r) =>
+          `<span class="tour-reg-pill ${r.online ? 'is-online' : 'is-offline'}">${escapeHtml(r.avatar || '🤠')} ${escapeHtml(r.username)} ${r.online ? '🟢' : '🕒'}</span>`
+        ).join('');
+        this.tourWaitingCount.innerHTML =
+          `<div>Đã đăng ký: <strong>${totalReady} / ${maxSeats}</strong> (${seatedCount} đang trong phòng)</div>` +
+          (regPills ? `<div class="tour-reg-list">${regPills}</div>` : '');
 
         if (state.isOwner) {
           this.btnStartTournament.style.display = 'inline-flex';
-          this.btnStartTournament.disabled = seatedCount < 2;
-          this.btnStartTournament.textContent = seatedCount < 2
-            ? '⏳ Chờ ít nhất 2 người chơi...'
-            : `🚀 BẮT ĐẦU GIẢI ĐẤU (${seatedCount} người)`;
+          this.btnStartTournament.disabled = totalReady < 2;
+          this.btnStartTournament.textContent = totalReady < 2
+            ? '⏳ Chờ ít nhất 2 người đăng ký...'
+            : `🚀 BẮT ĐẦU GIẢI ĐẤU (${totalReady} người)`;
           this.tourWaitingGuestMsg.style.display = 'none';
         } else {
           this.btnStartTournament.style.display = 'none';
@@ -1200,14 +1287,14 @@ export class TableUI {
         if (!slot.hasChildNodes() || slot.dataset.cardId !== cardId) {
           slot.dataset.cardId = cardId;
           slot.innerHTML = this.createCardHTML(card, true);
-          slot.classList.remove('card-enter', 'card-flip-open');
+          slot.classList.remove('card-enter', 'card-flip-open', 'card-river-slow-reveal');
           slot.classList.add('card-pending-deal');
           newlyDealt.push({ slot, index: i });
         }
       } else {
         slot.innerHTML = `<span class="slot-placeholder">${placeholderLabels[i]}</span>`;
         slot.dataset.cardId = '';
-        slot.classList.remove('card-enter', 'card-pending-deal', 'card-flip-open');
+        slot.classList.remove('card-enter', 'card-pending-deal', 'card-flip-open', 'card-river-slow-reveal');
       }
     }
 
@@ -1235,8 +1322,9 @@ export class TableUI {
     const fromX = spec.w / 2;
     const fromY = Math.max(70, spec.h * 0.24);
 
-    newlyDealt.forEach(({ slot }, step) => {
+    newlyDealt.forEach(({ slot, index }, step) => {
       const delay = step * 160;
+      const isRiver = index === 4;
       this._later(() => {
         const slotRect = slot.getBoundingClientRect();
         const toX = (slotRect.left + slotRect.width / 2 - wrapRect.left) * scaleX;
@@ -1253,10 +1341,11 @@ export class TableUI {
         sound.playCardDeal();
 
         // Khi lá bài úp bay chạm slot -> xóa lá bay & lật mở lá bài chung
+        // Riêng lá River (slot 4): hiệu ứng lật slow-motion kịch tính kéo dài 3 giây
         this._later(() => {
           flyEl.remove();
           slot.classList.remove('card-pending-deal');
-          slot.classList.add('card-flip-open');
+          slot.classList.add(isRiver ? 'card-river-slow-reveal' : 'card-flip-open');
         }, 280);
       }, delay);
     });
@@ -1337,12 +1426,16 @@ export class TableUI {
       // Hole Cards HTML (khi vừa chia ván mới sẽ ẩn tạm để từng lá hiện lên theo đúng nhịp bay)
       let cardsHTML = '';
       if (player.holeCards && player.holeCards.length > 0) {
+        const goldenCls = !player.isFolded
+          ? this.getGoldenCardClass(player.holeCards, state.communityCards || [], !!state.shortDeck, player.handResult)
+          : '';
         cardsHTML = `
-          <div class="seat-cards-fan">
+          <div class="seat-cards-fan ${goldenCls ? 'has-golden-hand' : ''}">
             ${player.holeCards.map((c, idx) => {
               const showFace = isUser || !c.facedown;
               const pendingCls = this.justDealtHand ? 'card-pending-deal' : '';
-              return `<div class="hole-card-wrap ${pendingCls}" data-card-slot="${idx}">${this.createCardHTML(c, showFace, idx)}</div>`;
+              const glowCls = showFace ? goldenCls : '';
+              return `<div class="hole-card-wrap ${pendingCls} ${glowCls}" data-card-slot="${idx}">${this.createCardHTML(c, showFace, idx)}</div>`;
             }).join('')}
           </div>
         `;

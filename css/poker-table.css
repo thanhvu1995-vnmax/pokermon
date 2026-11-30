@@ -1194,6 +1194,11 @@
   font-size: 0.65rem;
 }
 
+.history-winning-cards .card-corner.top-left { top: 1px; left: 2px; }
+.history-winning-cards .card-corner.bottom-right { bottom: 1px; right: 2px; }
+.history-winning-cards .card-rank { font-size: 0.56rem; line-height: 1; }
+.history-winning-cards .card-center-suit { font-size: 0.85rem; }
+
 .history-empty-state {
   text-align: center;
   padding: 40px 20px;
@@ -1236,6 +1241,29 @@
   height: 68px;
   box-shadow: 0 0 12px rgba(245, 158, 11, 0.7);
   border: 1.5px solid #fbbf24;
+}
+
+.winning-cards-row .card-corner.top-left,
+.showdown-hole-cards .card-corner.top-left {
+  top: 2px;
+  left: 3px;
+}
+
+.winning-cards-row .card-corner.bottom-right,
+.showdown-hole-cards .card-corner.bottom-right {
+  bottom: 2px;
+  right: 3px;
+}
+
+.winning-cards-row .card-rank,
+.showdown-hole-cards .card-rank {
+  font-size: 0.72rem;
+  line-height: 1;
+}
+
+.winning-cards-row .card-center-suit,
+.showdown-hole-cards .card-center-suit {
+  font-size: 1.25rem;
 }
 
 /* Empty Seat Placeholder */
@@ -2143,6 +2171,8 @@
   .banner-content h2 { font-size: 1.3rem; }
   .banner-amount { font-size: 1.45rem; }
   .winning-cards-row .poker-card { width: 40px; height: 58px; }
+  .winning-cards-row .card-rank { font-size: 0.62rem; }
+  .winning-cards-row .card-center-suit { font-size: 1.05rem; }
   .hand-history-modal { padding: 8px; }
   .hand-history-card { max-height: 90dvh; }
   .hand-history-header, .hand-history-body { padding: 12px 14px; }
@@ -2305,4 +2335,189 @@
   background: rgba(245, 158, 11, 0.18);
   border: 1px solid rgba(245, 158, 11, 0.45);
   color: #fde68a;
+}
+
+
+/* ========================================================
+   RIVER 3-SECOND SLOW-MOTION FLIP, SHOWDOWN SLOW-MOTION
+   & GOLDEN AURA FOR AA/KK/QQ + RIVER MONSTER HANDS
+   ======================================================== */
+.card-slot.card-river-slow-reveal {
+  perspective: 900px;
+}
+
+.card-slot.card-river-slow-reveal .poker-card {
+  animation: riverSlowReveal 3s cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+  transform-style: preserve-3d;
+  backface-visibility: visible;
+}
+
+@keyframes riverSlowReveal {
+  0% {
+    transform: perspective(900px) rotateY(180deg) scale(0.92);
+    filter: brightness(0.45) drop-shadow(0 0 8px rgba(251, 191, 36, 0.4));
+    box-shadow: 0 0 14px rgba(251, 191, 36, 0.55);
+  }
+  30% {
+    transform: perspective(900px) rotateY(135deg) scale(1.06);
+    filter: brightness(0.75) drop-shadow(0 0 14px rgba(251, 191, 36, 0.75));
+    box-shadow: 0 0 22px rgba(251, 191, 36, 0.85);
+  }
+  65% {
+    transform: perspective(900px) rotateY(65deg) scale(1.12);
+    filter: brightness(1.08) drop-shadow(0 0 18px rgba(251, 191, 36, 0.9));
+    box-shadow: 0 0 28px rgba(251, 191, 36, 0.95);
+  }
+  88% {
+    transform: perspective(900px) rotateY(-8deg) scale(1.06);
+    filter: brightness(1.15) drop-shadow(0 0 16px rgba(251, 191, 36, 0.8));
+  }
+  100% {
+    transform: perspective(900px) rotateY(0deg) scale(1);
+    filter: brightness(1);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  }
+}
+
+/* Showdown slow-motion hole card flip */
+.card-slowmo-flip {
+  animation: slowmoCardFlip 0.95s cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+  transform-style: preserve-3d;
+}
+
+@keyframes slowmoCardFlip {
+  0% {
+    transform: perspective(700px) rotateY(180deg) scale(0.86);
+    filter: brightness(0.5);
+  }
+  55% {
+    transform: perspective(700px) rotateY(55deg) scale(1.1);
+    filter: brightness(1.15);
+  }
+  85% {
+    transform: perspective(700px) rotateY(-8deg) scale(1.04);
+  }
+  100% {
+    transform: perspective(700px) rotateY(0deg) scale(1);
+    filter: brightness(1);
+  }
+}
+
+.showdown-player-slot {
+  transition: transform 0.35s ease, box-shadow 0.35s ease, border-color 0.35s ease;
+}
+
+.showdown-player-slot.is-revealing {
+  transform: scale(1.04);
+  border-color: rgba(251, 191, 36, 0.85) !important;
+  box-shadow: 0 0 20px rgba(251, 191, 36, 0.45);
+}
+
+.showdown-hand-label,
+.showdown-best5-tag {
+  transition: opacity 0.45s ease, transform 0.45s ease;
+}
+
+.showdown-hidden-info {
+  opacity: 0 !important;
+  transform: translateY(6px);
+  pointer-events: none;
+}
+
+/* Golden Aura Animation for AA, KK, QQ & River Monster Hands (Tứ quý, Thùng phá sảnh) */
+.hole-card-wrap.card-golden-aura {
+  position: relative;
+  border-radius: 9px;
+}
+
+.hole-card-wrap.card-golden-aura .poker-card,
+.poker-card.card-golden-aura {
+  position: relative;
+  border: 2px solid #fbbf24 !important;
+  box-shadow:
+    0 0 10px rgba(251, 191, 36, 0.9),
+    0 0 22px rgba(245, 158, 11, 0.72),
+    inset 0 0 8px rgba(253, 224, 71, 0.45);
+  animation: goldenCardPulse 1.6s ease-in-out infinite;
+  overflow: hidden;
+}
+
+.hole-card-wrap.card-monster-gold .poker-card,
+.poker-card.card-monster-gold {
+  border: 2.5px solid #fde047 !important;
+  box-shadow:
+    0 0 14px rgba(253, 224, 71, 1),
+    0 0 30px rgba(245, 158, 11, 0.95),
+    inset 0 0 12px rgba(254, 240, 138, 0.65);
+  animation: goldenMonsterPulse 1.2s ease-in-out infinite;
+}
+
+.hole-card-wrap.card-golden-aura .poker-card::after,
+.poker-card.card-golden-aura::after {
+  content: '';
+  position: absolute;
+  inset: -40% -80%;
+  background: linear-gradient(
+    115deg,
+    transparent 35%,
+    rgba(254, 240, 138, 0.65) 50%,
+    transparent 65%
+  );
+  transform: translateX(-60%);
+  animation: goldenCardShimmer 2.2s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes goldenCardPulse {
+  0%, 100% {
+    box-shadow:
+      0 0 8px rgba(251, 191, 36, 0.75),
+      0 0 18px rgba(245, 158, 11, 0.55),
+      inset 0 0 6px rgba(253, 224, 71, 0.35);
+  }
+  50% {
+    box-shadow:
+      0 0 16px rgba(253, 224, 71, 1),
+      0 0 32px rgba(245, 158, 11, 0.9),
+      inset 0 0 12px rgba(254, 240, 138, 0.6);
+  }
+}
+
+@keyframes goldenMonsterPulse {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+    box-shadow:
+      0 0 12px rgba(253, 224, 71, 0.9),
+      0 0 26px rgba(245, 158, 11, 0.8),
+      inset 0 0 10px rgba(254, 240, 138, 0.55);
+  }
+  50% {
+    transform: translateY(-2px) scale(1.03);
+    box-shadow:
+      0 0 22px rgba(254, 240, 138, 1),
+      0 0 42px rgba(245, 158, 11, 1),
+      inset 0 0 16px rgba(254, 240, 138, 0.8);
+  }
+}
+
+@keyframes goldenCardShimmer {
+  0% {
+    transform: translateX(-75%);
+  }
+  100% {
+    transform: translateX(75%);
+  }
+}
+
+/* Kết hợp animation lật slow-motion + hào quang vàng khi lật Showdown */
+.poker-card.card-slowmo-flip.card-golden-aura {
+  animation:
+    slowmoCardFlip 0.95s cubic-bezier(0.22, 0.61, 0.36, 1) forwards,
+    goldenCardPulse 1.6s ease-in-out 0.95s infinite;
+}
+
+.poker-card.card-slowmo-flip.card-monster-gold {
+  animation:
+    slowmoCardFlip 0.95s cubic-bezier(0.22, 0.61, 0.36, 1) forwards,
+    goldenMonsterPulse 1.2s ease-in-out 0.95s infinite;
 }

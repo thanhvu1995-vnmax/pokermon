@@ -20,6 +20,18 @@ function toMysqlDatetime(dateInput = new Date()) {
   return d.toISOString().slice(0, 19).replace('T', ' ');
 }
 
+function formatDateOnly(val) {
+  if (!val) return '';
+  if (typeof val === 'string') return val.slice(0, 10);
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return '';
+}
+
 function formatUserRow(row) {
   if (!row) return null;
   return {
@@ -27,6 +39,9 @@ function formatUserRow(row) {
     username: row.username,
     avatar: row.avatar,
     role: row.role || 'player',
+    email: row.email || '',
+    fullName: row.full_name || '',
+    dateOfBirth: formatDateOnly(row.date_of_birth),
     chips: Number(row.chips || 0),
     isGuest: !!row.is_guest,
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
@@ -54,6 +69,7 @@ export async function createMysqlAdapter() {
     password: process.env.MYSQL_PASSWORD || '',
     database: process.env.MYSQL_DATABASE || 'pokermon',
     charset: 'utf8mb4',
+    dateStrings: ['DATE'],
     waitForConnections: true,
     connectionLimit: Number(process.env.MYSQL_POOL_SIZE) || 10,
     queueLimit: 0,
@@ -76,6 +92,9 @@ export async function createMysqlAdapter() {
       password_salt VARCHAR(64) NOT NULL,
       avatar VARCHAR(16) NOT NULL DEFAULT '🤠',
       role VARCHAR(16) NOT NULL DEFAULT 'player',
+      email VARCHAR(120) NULL,
+      full_name VARCHAR(80) NULL,
+      date_of_birth DATE NULL,
       chips BIGINT NOT NULL DEFAULT 10000,
       is_guest TINYINT(1) NOT NULL DEFAULT 0,
       hands_played INT NOT NULL DEFAULT 0,
@@ -144,10 +163,16 @@ export async function createMysqlAdapter() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
-  // Migration an toàn cho DB đã tạo trước đó: thêm cột role nếu chưa có
-  const [roleCols] = await pool.query(`SHOW COLUMNS FROM users LIKE 'role'`);
-  if (roleCols.length === 0) {
-    await pool.query(`ALTER TABLE users ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'player' AFTER avatar`);
+  // Migration an toàn cho DB đã tạo trước đó: thêm cột role, email, full_name, date_of_birth nếu chưa có
+  const migrations = [
+    ['role', `ALTER TABLE users ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'player' AFTER avatar`],
+    ['email', `ALTER TABLE users ADD COLUMN email VARCHAR(120) NULL AFTER role`],
+    ['full_name', `ALTER TABLE users ADD COLUMN full_name VARCHAR(80) NULL AFTER email`],
+    ['date_of_birth', `ALTER TABLE users ADD COLUMN date_of_birth DATE NULL AFTER full_name`]
+  ];
+  for (const [col, ddl] of migrations) {
+    const [cols] = await pool.query(`SHOW COLUMNS FROM users LIKE '${col}'`);
+    if (cols.length === 0) await pool.query(ddl);
   }
 
   await pool.query(`
@@ -416,6 +441,56 @@ export async function createMysqlAdapter() {
       const user = await this.getUserByToken(token);
       if (!user || user.id !== userId) return null;
       return user;
+    },
+
+    async updateUserProfileInfo(userId, { fullName, email, dateOfBirth, avatar }) {
+      const cleanFullName = String(fullName || '').trim().slice(0, 80) || null;
+      const cleanEmail = String(email || '').trim().slice(0, 120) || null;
+      const cleanDob = String(dateOfBirth || '').trim() || null;
+      const cleanAvatar = String(avatar || '').trim().slice(0, 12) || null;
+
+      if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return { success: false, reason: 'Địa chỉ email không hợp lệ.' };
+      }
+      if (cleanDob && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDob)) {
+        return { success: false, reason: 'Ngày sinh không đúng định dạng (YYYY-MM-DD).' };
+      }
+
+      if (cleanAvatar) {
+        await pool.execute(
+          'UPDATE users SET full_name = ?, email = ?, date_of_birth = ?, avatar = ? WHERE id = ?',
+          [cleanFullName, cleanEmail, cleanDob, cleanAvatar, userId]
+        );
+      } else {
+        await pool.execute(
+          'UPDATE users SET full_name = ?, email = ?, date_of_birth = ? WHERE id = ?',
+          [cleanFullName, cleanEmail, cleanDob, userId]
+        );
+      }
+      const [rows] = await pool.execute('SELECT * FROM users WHERE id = ?', [userId]);
+      return { success: true, user: formatUserRow(rows[0]) };
+    },
+
+    async changeUserPassword(userId, { currentPassword, newPassword }) {
+      if (!currentPassword || !newPassword) {
+        return { success: false, reason: 'Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới.' };
+      }
+      if (String(newPassword).length < 4) {
+        return { success: false, reason: 'Mật khẩu mới phải có ít nhất 4 ký tự.' };
+      }
+      const [rows] = await pool.execute('SELECT password_hash, password_salt FROM users WHERE id = ?', [userId]);
+      if (rows.length === 0) return { success: false, reason: 'Không tìm thấy tài khoản.' };
+
+      const expected = Buffer.from(rows[0].password_hash, 'hex');
+      const actual = Buffer.from(hashPassword(currentPassword, rows[0].password_salt), 'hex');
+      if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+        return { success: false, reason: 'Mật khẩu hiện tại không chính xác.' };
+      }
+
+      const newSalt = crypto.randomBytes(16).toString('hex');
+      const newHash = hashPassword(newPassword, newSalt);
+      await pool.execute('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?', [newHash, newSalt, userId]);
+      return { success: true };
     },
 
     async updateUserChips(userId, chips) {
