@@ -42,7 +42,8 @@ export class TexasHoldemGame {
     // Trạng thái giải đấu (Tournament)
     this.tournamentStatus = this.isTournament ? 'WAITING_START' : null; // 'WAITING_START' | 'RUNNING' | 'FINISHED'
     this.blindLevel = 1;
-    this.orbitDealers = new Set(); // Tập các ghế đã giữ nút Dealer trong vòng hiện tại
+    this.dealerMovesInLevel = 0;   // Số lần Dealer đã di chuyển trong level hiện tại (đủ 4 lần sẽ tăng mù)
+    this.hasFirstDealerAssigned = false;
     this.eliminations = [];        // Danh sách người chơi bị loại kèm thứ hạng
     this.tournamentWinner = null;
     this.tournamentStartedAt = null;
@@ -208,7 +209,8 @@ export class TexasHoldemGame {
     this.bigBlind = this.initialBigBlind;
     this.minRaise = this.bigBlind;
     this.blindLevel = 1;
-    this.orbitDealers = new Set();
+    this.dealerMovesInLevel = 0;
+    this.hasFirstDealerAssigned = false;
     this.eliminations = [];
     this.tournamentWinner = null;
     this.tournamentStatus = 'RUNNING';
@@ -382,25 +384,37 @@ export class TexasHoldemGame {
     // 2. Advance Dealer Button strictly 1 position clockwise to next seated player with chips
     this.dealerSeat = this.getNextOccupiedSeat(this.dealerSeat);
 
-    // 2b. Luật Tournament: Sau mỗi vòng Dealer (đi hết tất cả vị trí người chơi) -> tăng gấp đôi SB & BB
+    // 2b. Luật Tournament: Dealer di chuyển 4 vị trí sẽ tăng Small Blind lên mỗi level (làm tròn hàng trăm):
+    // Lv2: +100%, Lv3: +70%, Lv4: +50%, từ Lv5 trở đi: +33%
     if (this.isTournament) {
-      if (this.orbitDealers.has(this.dealerSeat)) {
-        this.blindLevel++;
-        this.smallBlind *= 2;
-        this.bigBlind *= 2;
-        this.orbitDealers = new Set([this.dealerSeat]);
-        this.log(
-          `🔥 VÒNG DEALER MỚI — TĂNG MÙ LEVEL #${this.blindLevel}! Mức cược mù tăng gấp đôi: $${this.smallBlind.toLocaleString()} / $${this.bigBlind.toLocaleString()}!`,
-          'win'
-        );
-        this.emit('onBlindLevelUp', {
-          blindLevel: this.blindLevel,
-          smallBlind: this.smallBlind,
-          bigBlind: this.bigBlind,
-          handNumber: this.handCount
-        });
+      if (!this.hasFirstDealerAssigned) {
+        this.hasFirstDealerAssigned = true;
+        this.dealerMovesInLevel = 0;
       } else {
-        this.orbitDealers.add(this.dealerSeat);
+        this.dealerMovesInLevel++;
+        if (this.dealerMovesInLevel >= 4) {
+          this.blindLevel++;
+          this.dealerMovesInLevel = 0;
+          const pct =
+            this.blindLevel === 2 ? 1.0 :
+            this.blindLevel === 3 ? 0.7 :
+            this.blindLevel === 4 ? 0.5 : 0.33;
+          const rawNextSb = this.smallBlind * (1 + pct);
+          const nextSb = Math.max(100, Math.round(rawNextSb / 100) * 100);
+          this.smallBlind = nextSb;
+          this.bigBlind = nextSb * 2;
+          const pctLabel = Math.round(pct * 100);
+          this.log(
+            `🔥 DEALER DI CHUYỂN 4 VỊ TRÍ — TĂNG MÙ LEVEL #${this.blindLevel} (+${pctLabel}%)! Mức cược mù mới: $${this.smallBlind.toLocaleString()} / $${this.bigBlind.toLocaleString()}!`,
+            'win'
+          );
+          this.emit('onBlindLevelUp', {
+            blindLevel: this.blindLevel,
+            smallBlind: this.smallBlind,
+            bigBlind: this.bigBlind,
+            handNumber: this.handCount
+          });
+        }
       }
     }
 
@@ -451,14 +465,20 @@ export class TexasHoldemGame {
     this.currentBet = this.bigBlind;
     this.lastRaiserSeat = this.bigBlindSeat;
 
-    // Deal 2 cards to each active player starting after dealer
+    // Deal 2 cards to each player in the hand (including players forced ALL-IN by SB/BB whose chips === 0)
+    const dealOrderSeats = [];
+    for (let step = 1; step <= this.maxSeats; step++) {
+      const idx = (this.dealerSeat + step) % this.maxSeats;
+      const p = this.seats[idx];
+      if (p && !p.isFolded) {
+        dealOrderSeats.push(idx);
+      }
+    }
     for (let round = 0; round < 2; round++) {
-      let seat = this.getNextOccupiedSeat(this.dealerSeat);
-      for (let i = 0; i < activePlayers.length; i++) {
+      for (const seat of dealOrderSeats) {
         const card = this.deck.pop();
         this.seats[seat].holeCards.push(card);
         this.emit('onDealCard', { card, seatIndex: seat });
-        seat = this.getNextOccupiedSeat(seat);
       }
     }
 
@@ -1098,8 +1118,8 @@ export class TexasHoldemGame {
       tournamentStatus: this.tournamentStatus,
       blindLevel: this.blindLevel,
       initialBigBlind: this.initialBigBlind,
-      orbitProgress: this.orbitDealers.size,
-      orbitTotal: this.getActivePlayers().length,
+      orbitProgress: this.dealerMovesInLevel,
+      orbitTotal: 4,
       eliminations: this.eliminations,
       tournamentWinner: this.tournamentWinner,
       seats: this.seats.map(p => {

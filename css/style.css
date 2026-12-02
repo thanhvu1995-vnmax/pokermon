@@ -1402,3 +1402,26 @@ button {
   background: rgba(245, 158, 11, 0.14);
   color: #fde68a;
 }
+
+.btn-kick-reg {
+  margin-left: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid rgba(248, 113, 113, 0.6);
+  background: rgba(239, 68, 68, 0.25);
+  color: #fecaca;
+  font-size: 0.65rem;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.btn-kick-reg:hover {
+  background: #ef4444;
+  color: #fff;
+}

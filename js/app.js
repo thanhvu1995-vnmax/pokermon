@@ -361,8 +361,8 @@ class App {
               </div>
             </div>
             ${user.role === 'admin' ? `
-              <button id="btn-admin-invites" class="btn-admin-invites" title="Quản lý & cấp mã mời tạo tài khoản">
-                <span>🛡️</span> Mã Mời
+              <button id="btn-admin-invites" class="btn-admin-invites" title="Quản trị Admin: Cấp mã mời & đổi mật khẩu user">
+                <span>🛡️</span> Quản Trị
               </button>
             ` : ''}
             <button id="btn-my-profile" class="btn-logout" title="Xem hồ sơ người chơi">
@@ -474,6 +474,11 @@ class App {
                         ? `<strong>${regCount}/${room.maxSeats || 11}</strong> đăng ký (${room.activePlayers ?? 0} đang ngồi)`
                         : `${room.humanCount !== undefined ? `${room.humanCount} người thật` : 'Online'} (${room.activePlayers ?? 0}/${room.maxSeats || 11} ghế)`}</span>
                     </div>
+                    ${isTour && room.scheduledStartAt ? `
+                    <div class="stat-item" style="grid-column: 1 / -1;">
+                      <span class="stat-label">⏰ Giờ bắt đầu:</span>
+                      <span class="stat-val" style="color:#fde68a;">${new Date(room.scheduledStartAt).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' })}</span>
+                    </div>` : ''}
                   </div>
 
                   ${actionsHtml}
@@ -543,11 +548,38 @@ class App {
                 <label>Thể thức bàn chơi:</label>
                 <select id="custom-table-mode">
                   <option value="cash">🎯 Bàn Thường (Cash Game - 52 lá)</option>
-                  <option value="tournament" selected>🏆 Giải Đấu (Tournament - 100 BB, x2 Mù mỗi vòng Dealer)</option>
-                  <option value="short_deck">🔥 Giải Đấu Short Deck (6+ Hold'em 36 lá - 100 BB, x2 Mù)</option>
+                  <option value="tournament" selected>🏆 Giải Đấu (Tournament - 100 BB, tăng mù mỗi 4 vị trí Dealer)</option>
+                  <option value="short_deck">🔥 Giải Đấu Short Deck (6+ Hold'em 36 lá - 100 BB)</option>
                 </select>
                 <div id="custom-mode-hint" style="margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.35); color: #fde68a; font-size: 0.78rem; line-height: 1.4;">
-                  🏆 <strong>Luật Giải Đấu:</strong> Chủ phòng ấn Bắt đầu → Cấp đều <strong>100 BB</strong> cho mỗi người → Khóa phòng → Tăng gấp đôi SB/BB sau mỗi vòng Dealer → Đấu đến người cuối cùng!
+                  🏆 <strong>Luật Giải Đấu:</strong> Cấp <strong>100 BB</strong> • Dealer di chuyển <strong>4 vị trí</strong> tăng Small Blind (Lv2 +100%, Lv3 +70%, Lv4 +50%, Lv5+ +33%, làm tròn hàng trăm) • Đấu đến người cuối cùng!
+                </div>
+              </div>
+              <div class="form-group" id="custom-tour-schedule-group">
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                  <input type="checkbox" id="custom-enable-schedule" style="width:auto;">
+                  <span>⏰ Hẹn thời gian bắt đầu giải đấu (làm tròn 15 phút)</span>
+                </label>
+                <div id="custom-schedule-fields" style="display:none; grid-template-columns: 1.4fr 0.8fr 0.8fr; gap:8px; margin-top:8px;">
+                  <div>
+                    <small style="color:var(--text-dim); display:block; margin-bottom:3px;">Ngày bắt đầu</small>
+                    <input type="date" id="custom-start-date">
+                  </div>
+                  <div>
+                    <small style="color:var(--text-dim); display:block; margin-bottom:3px;">Giờ</small>
+                    <select id="custom-start-hour">
+                      ${Array.from({ length: 24 }, (_, h) => `<option value="${String(h).padStart(2, '0')}">${String(h).padStart(2, '0')}h</option>`).join('')}
+                    </select>
+                  </div>
+                  <div>
+                    <small style="color:var(--text-dim); display:block; margin-bottom:3px;">Phút</small>
+                    <select id="custom-start-minute">
+                      <option value="00">00</option>
+                      <option value="15">15</option>
+                      <option value="30">30</option>
+                      <option value="45">45</option>
+                    </select>
+                  </div>
                 </div>
               </div>
               <div class="form-group">
@@ -724,18 +756,42 @@ class App {
       modal.style.display = 'none';
     });
 
-    // Mode selector hint update
+    // Mode selector hint & schedule group update
     const modeSelect = this.appRoot.querySelector('#custom-table-mode');
     const modeHint = this.appRoot.querySelector('#custom-mode-hint');
+    const scheduleGroup = this.appRoot.querySelector('#custom-tour-schedule-group');
+    const enableScheduleChk = this.appRoot.querySelector('#custom-enable-schedule');
+    const scheduleFields = this.appRoot.querySelector('#custom-schedule-fields');
+    const startDateInput = this.appRoot.querySelector('#custom-start-date');
+    const startHourSelect = this.appRoot.querySelector('#custom-start-hour');
+    const startMinSelect = this.appRoot.querySelector('#custom-start-minute');
+
+    // Khởi tạo giá trị mặc định cho giờ hẹn = mốc 15 phút kế tiếp
+    if (startDateInput && startHourSelect && startMinSelect) {
+      const nextSlot = new Date(Math.ceil((Date.now() + 5 * 60 * 1000) / (15 * 60 * 1000)) * (15 * 60 * 1000));
+      const yyyy = nextSlot.getFullYear();
+      const mm = String(nextSlot.getMonth() + 1).padStart(2, '0');
+      const dd = String(nextSlot.getDate()).padStart(2, '0');
+      startDateInput.value = `${yyyy}-${mm}-${dd}`;
+      startHourSelect.value = String(nextSlot.getHours()).padStart(2, '0');
+      startMinSelect.value = String(nextSlot.getMinutes()).padStart(2, '0');
+    }
+    if (enableScheduleChk && scheduleFields) {
+      enableScheduleChk.addEventListener('change', () => {
+        scheduleFields.style.display = enableScheduleChk.checked ? 'grid' : 'none';
+      });
+    }
     if (modeSelect && modeHint) {
       modeSelect.addEventListener('change', () => {
         const m = modeSelect.value;
+        const isTourMode = m === 'tournament' || m === 'short_deck';
+        if (scheduleGroup) scheduleGroup.style.display = isTourMode ? 'block' : 'none';
         if (m === 'tournament') {
           modeHint.style.display = 'block';
-          modeHint.innerHTML = '🏆 <strong>Luật Giải Đấu:</strong> Chủ phòng ấn Bắt đầu → Cấp đều <strong>100 BB</strong> cho mỗi người → Khóa phòng → Tăng gấp đôi SB/BB sau mỗi vòng Dealer → Đấu đến người cuối cùng!';
+          modeHint.innerHTML = '🏆 <strong>Luật Giải Đấu:</strong> Cấp <strong>100 BB</strong> • Dealer di chuyển <strong>4 vị trí</strong> tăng Small Blind (Lv2 +100%, Lv3 +70%, Lv4 +50%, Lv5+ +33%, làm tròn hàng trăm) • Đấu đến người cuối cùng!';
         } else if (m === 'short_deck') {
           modeHint.style.display = 'block';
-          modeHint.innerHTML = '🔥 <strong>Short Deck (6+ Hold\'em) Giải Đấu:</strong> Dùng bộ bài 36 lá (6–A), Thùng thắng Cù Lũ, sảnh thấp A-6-7-8-9. Cấp <strong>100 BB</strong> khi bắt đầu, khóa phòng & x2 mù mỗi vòng Dealer!';
+          modeHint.innerHTML = '🔥 <strong>Short Deck (6+ Hold\'em) Giải Đấu:</strong> Bộ bài 36 lá (6–A), Thùng thắng Cù Lũ, sảnh thấp A-6-7-8-9. Cấp <strong>100 BB</strong> • Dealer di chuyển <strong>4 vị trí</strong> tăng mù theo cấp bậc!';
         } else {
           modeHint.style.display = 'none';
         }
@@ -752,6 +808,14 @@ class App {
       const minBuyIn = isTour ? 0 : bb * 20;
 
       const seatsVal = Number(this.appRoot.querySelector('#custom-table-seats')?.value) || 11;
+
+      let scheduledStartAt = null;
+      if (isTour && enableScheduleChk && enableScheduleChk.checked && startDateInput?.value) {
+        const dt = new Date(`${startDateInput.value}T${startHourSelect.value}:${startMinSelect.value}:00`);
+        if (!Number.isNaN(dt.getTime())) {
+          scheduledStartAt = dt.toISOString();
+        }
+      }
 
       if (!isTour && this.auth.currentUser.chips < minBuyIn) {
         showToast(`Bạn cần tối thiểu $${minBuyIn.toLocaleString()} chips cho mức cược này!`, 'warn');
@@ -770,6 +834,7 @@ class App {
             smallBlind: sb,
             bigBlind: bb,
             maxSeats: seatsVal,
+            scheduledStartAt,
             userId: this.auth.currentUser.id,
             token: this.auth.currentUser.token
           })
@@ -1197,18 +1262,32 @@ class App {
     overlay.id = 'global-admin-invites-modal';
     overlay.className = 'modal-overlay';
     overlay.innerHTML = `
-      <div class="modal-card glass-panel" style="max-width: 600px; max-height: 86dvh; display:flex; flex-direction:column;">
+      <div class="modal-card glass-panel" style="max-width: 640px; max-height: 88dvh; display:flex; flex-direction:column;">
         <div class="modal-header">
-          <h3>🛡️ Quản Lý Mã Mời Đăng Ký (Admin)</h3>
+          <h3>🛡️ Bảng Quản Trị Admin</h3>
           <button class="btn-close-modal" id="btn-close-admin-invites">✕</button>
         </div>
         <div class="modal-body" style="display:flex; flex-direction:column; gap:12px; overflow:hidden;">
-          <form id="create-invite-form" style="display:flex; gap:8px;">
-            <input type="text" id="invite-note-input" placeholder="Ghi chú người nhận (vd: Bạn Nam)..." maxlength="80" style="flex:1;">
-            <button type="submit" class="btn-primary" style="white-space:nowrap; padding: 10px 16px;">✨ Cấp Mã Mới</button>
-          </form>
-          <div id="admin-invites-list" style="overflow-y:auto; display:flex; flex-direction:column; gap:8px; max-height: 55dvh;">
-            <div style="text-align:center; padding: 20px; color: var(--text-muted);">Đang tải danh sách mã mời...</div>
+          <div class="auth-tabs" style="margin-bottom:2px;">
+            <button type="button" class="auth-tab-btn active" data-admtab="invites">🎫 Mã Mời Đăng Ký</button>
+            <button type="button" class="auth-tab-btn" data-admtab="users">🔑 Đổi Mật Khẩu User</button>
+          </div>
+
+          <div id="admin-tab-invites" style="display:flex; flex-direction:column; gap:10px; overflow:hidden;">
+            <form id="create-invite-form" style="display:flex; gap:8px;">
+              <input type="text" id="invite-note-input" placeholder="Ghi chú người nhận (vd: Bạn Nam)..." maxlength="80" style="flex:1;">
+              <button type="submit" class="btn-primary" style="white-space:nowrap; padding: 10px 16px;">✨ Cấp Mã Mới</button>
+            </form>
+            <div id="admin-invites-list" style="overflow-y:auto; display:flex; flex-direction:column; gap:8px; max-height: 52dvh;">
+              <div style="text-align:center; padding: 20px; color: var(--text-muted);">Đang tải danh sách mã mời...</div>
+            </div>
+          </div>
+
+          <div id="admin-tab-users" style="display:none; flex-direction:column; gap:10px; overflow:hidden;">
+            <input type="text" id="admin-user-search" placeholder="🔍 Tìm tên tài khoản hoặc họ tên..." maxlength="40">
+            <div id="admin-users-list" style="overflow-y:auto; display:flex; flex-direction:column; gap:8px; max-height: 52dvh;">
+              <div style="text-align:center; padding: 20px; color: var(--text-muted);">Đang tải danh sách tài khoản...</div>
+            </div>
           </div>
         </div>
       </div>
@@ -1220,6 +1299,104 @@ class App {
     overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
 
     const listEl = overlay.querySelector('#admin-invites-list');
+    const usersListEl = overlay.querySelector('#admin-users-list');
+    const userSearchInput = overlay.querySelector('#admin-user-search');
+    let allUsersCache = [];
+
+    const renderUsersList = (filterText = '') => {
+      const q = filterText.trim().toLowerCase();
+      const filtered = q
+        ? allUsersCache.filter((u) =>
+            (u.username || '').toLowerCase().includes(q) ||
+            (u.fullName || '').toLowerCase().includes(q) ||
+            (u.email || '').toLowerCase().includes(q)
+          )
+        : allUsersCache;
+      if (filtered.length === 0) {
+        usersListEl.innerHTML = '<div style="text-align:center; padding:20px; color:var(--text-dim);">Không tìm thấy tài khoản nào.</div>';
+        return;
+      }
+      usersListEl.innerHTML = filtered.map((u) => `
+        <div class="invite-code-row" style="flex-wrap:wrap; gap:8px;">
+          <div style="display:flex; flex-direction:column; gap:2px; min-width:150px; flex:1;">
+            <div style="display:flex; align-items:center; gap:6px; font-weight:700;">
+              <span>${escapeHtml(u.avatar)}</span>
+              <span>${escapeHtml(u.username)}</span>
+              ${u.role === 'admin' ? '<span style="font-size:0.68rem; padding:2px 6px; border-radius:6px; background:rgba(245,158,11,0.2); color:#fde68a;">ADMIN</span>' : ''}
+            </div>
+            <span style="font-size:0.72rem; color:var(--text-muted);">${escapeHtml([u.fullName, u.email].filter(Boolean).join(' • ') || 'Chưa cập nhật hồ sơ')}</span>
+          </div>
+          <form class="admin-reset-pw-form" data-uid="${escapeHtml(u.id)}" data-uname="${escapeHtml(u.username)}" style="display:flex; gap:6px; align-items:center;">
+            <input type="password" class="admin-new-pw-input" placeholder="Mật khẩu mới..." minlength="4" maxlength="64" required style="width:140px; padding:6px 8px; font-size:0.78rem;">
+            <button type="submit" class="btn-primary" style="padding:6px 10px; font-size:0.76rem; white-space:nowrap;">🔑 Đổi MK</button>
+          </form>
+        </div>
+      `).join('');
+
+      usersListEl.querySelectorAll('.admin-reset-pw-form').forEach((form) => {
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const targetUserId = form.dataset.uid;
+          const targetName = form.dataset.uname;
+          const pwInput = form.querySelector('.admin-new-pw-input');
+          const newPassword = pwInput.value;
+          const btn = form.querySelector('button[type="submit"]');
+          btn.disabled = true;
+          try {
+            const res = await fetch('/api/admin/reset-password', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ userId: user.id, token: user.token, targetUserId, newPassword })
+            });
+            const data = await res.json();
+            if (res.ok && data.success) {
+              pwInput.value = '';
+              sound.playWinFanfare();
+              showToast(`🔑 Đã đổi mật khẩu cho tài khoản "${targetName}" thành công!`, 'ok', 4200);
+            } else {
+              showToast(data.reason || 'Không thể đổi mật khẩu.', 'warn');
+            }
+          } catch (err) {
+            showToast('Lỗi kết nối máy chủ.', 'warn');
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+    };
+
+    const loadUsers = async () => {
+      try {
+        const res = await fetch(`/api/admin/users?userId=${encodeURIComponent(user.id)}&token=${encodeURIComponent(user.token)}`);
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          usersListEl.innerHTML = `<div style="text-align:center; padding:16px; color:#fca5a5;">${escapeHtml(data.reason || 'Không thể tải danh sách user.')}</div>`;
+          return;
+        }
+        allUsersCache = data.users || [];
+        renderUsersList(userSearchInput ? userSearchInput.value : '');
+      } catch (e) {
+        usersListEl.innerHTML = '<div style="text-align:center; padding:16px; color:#fca5a5;">Lỗi kết nối máy chủ.</div>';
+      }
+    };
+
+    if (userSearchInput) {
+      userSearchInput.addEventListener('input', () => renderUsersList(userSearchInput.value));
+    }
+
+    // Tab switching
+    const admTabBtns = overlay.querySelectorAll('[data-admtab]');
+    const tabInvites = overlay.querySelector('#admin-tab-invites');
+    const tabUsers = overlay.querySelector('#admin-tab-users');
+    admTabBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const t = btn.dataset.admtab;
+        admTabBtns.forEach((b) => b.classList.toggle('active', b === btn));
+        tabInvites.style.display = t === 'invites' ? 'flex' : 'none';
+        tabUsers.style.display = t === 'users' ? 'flex' : 'none';
+        if (t === 'users') loadUsers();
+      });
+    });
 
     const loadInvites = async () => {
       try {

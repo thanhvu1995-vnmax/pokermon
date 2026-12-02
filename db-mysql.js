@@ -658,6 +658,43 @@ export async function createMysqlAdapter() {
       }));
     },
 
+    async listAllUsers(limit = 100) {
+      const safeLimit = Math.min(200, Math.max(1, Number(limit) || 100));
+      const [rows] = await pool.query(
+        `SELECT id, username, avatar, role, email, full_name, date_of_birth, chips, created_at, last_login_at
+         FROM users ORDER BY role = 'admin' DESC, created_at DESC LIMIT ${safeLimit}`
+      );
+      return rows.map((r) => ({
+        id: r.id,
+        username: r.username,
+        avatar: r.avatar || '🤠',
+        role: r.role || 'player',
+        email: r.email || '',
+        fullName: r.full_name || '',
+        dateOfBirth: formatDateOnly(r.date_of_birth),
+        chips: Number(r.chips || 0),
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : null
+      }));
+    },
+
+    async adminResetUserPassword(targetUserId, newPassword) {
+      const pw = String(newPassword || '');
+      if (pw.length < 4 || pw.length > 64) {
+        return { success: false, reason: 'Mật khẩu mới phải từ 4 đến 64 ký tự.' };
+      }
+      const [rows] = await pool.execute('SELECT id, username FROM users WHERE id = ?', [targetUserId]);
+      if (rows.length === 0) {
+        return { success: false, reason: 'Không tìm thấy tài khoản người dùng.' };
+      }
+      const newSalt = crypto.randomBytes(16).toString('hex');
+      const newHash = hashPassword(pw, newSalt);
+      await pool.execute(
+        'UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?',
+        [newHash, newSalt, targetUserId]
+      );
+      return { success: true, username: rows[0].username };
+    },
+
     async close() {
       await pool.end();
     }

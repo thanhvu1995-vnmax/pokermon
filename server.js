@@ -261,6 +261,8 @@ class PokerRoom {
     this.gameMode = config.gameMode || 'cash';   // 'cash' | 'tournament' | 'short_deck'
     this.isTournament = this.gameMode === 'tournament' || this.gameMode === 'short_deck';
     this.isLocked = false;                       // Khóa phòng khi giải đấu đang diễn ra
+    this.scheduledStartAt = config.scheduledStartAt || null; // ISO string thời gian bắt đầu giải đấu (làm tròn 15 phút)
+    this.scheduleTimer = null;
 
     // userId -> { res, seatIndex, timer, lastChat }
     this.clients = new Map();
@@ -283,6 +285,37 @@ class PokerRoom {
 
     if (!this.isCustomRoom) this.initDefaultBots();
     this.bindGameEvents();
+    this.initScheduleTimer();
+  }
+
+  /** Bộ đếm tự động khởi chạy giải đấu khi đến giờ đã hẹn */
+  initScheduleTimer() {
+    if (!this.isTournament || !this.scheduledStartAt) return;
+    const targetMs = new Date(this.scheduledStartAt).getTime();
+    if (!Number.isFinite(targetMs)) {
+      this.scheduledStartAt = null;
+      return;
+    }
+    this.scheduleTimer = setInterval(() => {
+      if (this.game.destroyed || this.game.tournamentStatus !== 'WAITING_START') {
+        clearInterval(this.scheduleTimer);
+        this.scheduleTimer = null;
+        return;
+      }
+      if (Date.now() >= targetMs) {
+        const totalReady = new Set([
+          ...this.registeredPlayers.keys(),
+          ...this.game.seats.filter(Boolean).map((p) => p.id)
+        ]).size;
+        if (totalReady >= 2) {
+          clearInterval(this.scheduleTimer);
+          this.scheduleTimer = null;
+          this.game.log('⏰ Đã đến giờ thi đấu! Giải đấu tự động bắt đầu!', 'win');
+          this.startTournament(this.ownerId);
+        }
+      }
+    }, 5000);
+    this.scheduleTimer.unref();
   }
 
   touch() {
@@ -415,6 +448,7 @@ class PokerRoom {
         isOwner: this.ownerId === userId,
         isCustomRoom: this.isCustomRoom,
         isLocked: this.isLocked,
+        scheduledStartAt: this.scheduledStartAt,
         registeredPlayers: [...this.registeredPlayers.values()].map((rp) => ({
           ...rp,
           online: this.clients.has(rp.id)
@@ -565,6 +599,10 @@ class PokerRoom {
     const res = this.game.startTournament();
     if (res.success) {
       this.isLocked = true;
+      if (this.scheduleTimer) {
+        clearInterval(this.scheduleTimer);
+        this.scheduleTimer = null;
+      }
       this.broadcastState();
     }
     return res;
@@ -621,7 +659,7 @@ class PokerRoom {
     this.broadcastState();
   }
 
-  /** Chủ phòng đuổi người chơi */
+  /** Chủ phòng đuổi người chơi (bao gồm cả người đã đăng ký trước khi giải đấu bắt đầu) */
   kickPlayer(requestingUserId, targetUserId) {
     if (!this.isCustomRoom || this.ownerId !== requestingUserId) {
       return { success: false, reason: 'Chỉ chủ phòng mới có quyền đuổi người chơi.' };
@@ -629,20 +667,25 @@ class PokerRoom {
     if (targetUserId === requestingUserId) {
       return { success: false, reason: 'Bạn không thể đuổi chính mình.' };
     }
+    if (this.isTournament && this.game.tournamentStatus === 'RUNNING') {
+      return { success: false, reason: 'Không thể đuổi người chơi khi giải đấu đã bắt đầu.' };
+    }
 
-    // Người thật đang kết nối
+    // Người thật đang kết nối hoặc đang ngồi hoặc đã đăng ký trước trong giải đấu
     const targetClient = this.clients.get(targetUserId);
     const seatIndex = targetClient
       ? targetClient.seatIndex
       : this.game.seats.findIndex((p) => p && p.id === targetUserId);
     const targetPlayer = seatIndex >= 0 ? this.game.seats[seatIndex] : null;
+    const regEntry = this.registeredPlayers.get(targetUserId);
 
-    if (!targetPlayer) {
-      return { success: false, reason: 'Người chơi này không ở trong bàn.' };
+    if (!targetPlayer && !regEntry) {
+      return { success: false, reason: 'Người chơi này không ở trong phòng hoặc chưa đăng ký.' };
     }
 
-    const targetName = targetPlayer.name;
+    const targetName = targetPlayer ? targetPlayer.name : regEntry.username;
     this.banned.set(targetUserId, Date.now() + KICK_BAN_MS);
+    this.registeredPlayers.delete(targetUserId);
 
     if (targetClient) {
       clearTimeout(targetClient.timer);
@@ -650,15 +693,17 @@ class PokerRoom {
       try {
         targetClient.res.write(`data: ${JSON.stringify({
           type: 'KICKED',
-          payload: { reason: 'Bạn đã bị chủ phòng đuổi ra khỏi bàn!' }
+          payload: { reason: 'Bạn đã bị chủ phòng đuổi ra khỏi phòng!' }
         })}\n\n`);
         targetClient.res.end();
       } catch (e) { /* kết nối đã đóng */ }
     }
 
-    this.game.removePlayer(seatIndex);
-    this.refillBot(seatIndex);
-    this.game.log(`⛔ ${targetName} đã bị chủ phòng đuổi ra khỏi bàn.`, 'leave');
+    if (seatIndex >= 0 && targetPlayer) {
+      this.game.removePlayer(seatIndex);
+      this.refillBot(seatIndex);
+    }
+    this.game.log(`⛔ ${targetName} đã bị chủ phòng đá ra khỏi phòng.`, 'leave');
     this.touch();
     this.broadcastState();
     return { success: true, kickedName: targetName };
@@ -727,6 +772,10 @@ class PokerRoom {
   }
 
   destroy() {
+    if (this.scheduleTimer) {
+      clearInterval(this.scheduleTimer);
+      this.scheduleTimer = null;
+    }
     this.game.destroy();
     this.closeAllStreams();
   }
@@ -796,6 +845,16 @@ class RoomManager {
         ? { icon: '🏆', badge: 'Giải Đấu (100 BB)', accentColor: '#f59e0b' }
         : { icon: '🎯', badge: 'Bàn Tùy Chọn', accentColor: '#3b82f6' };
 
+    // Xử lý thời gian bắt đầu giải đấu (làm tròn về bội số 15 phút)
+    let scheduledStartAt = null;
+    if (isTournament && data.scheduledStartAt) {
+      const parsed = new Date(data.scheduledStartAt);
+      if (!Number.isNaN(parsed.getTime())) {
+        const roundedMs = Math.round(parsed.getTime() / (15 * 60 * 1000)) * (15 * 60 * 1000);
+        scheduledStartAt = new Date(roundedMs).toISOString();
+      }
+    }
+
     const room = new PokerRoom({
       id,
       name: cleanText(data.name, 40) || (isTournament ? 'Giải Đấu POkermon' : 'Bàn Chơi Tùy Chỉnh'),
@@ -807,6 +866,7 @@ class RoomManager {
       badge: modeMeta.badge,
       accentColor: modeMeta.accentColor,
       gameMode,
+      scheduledStartAt,
       isCustomRoom: true,
       ownerId
     });
@@ -825,7 +885,8 @@ class RoomManager {
       for (const [bannedId, until] of room.banned.entries()) {
         if (until < now) room.banned.delete(bannedId);
       }
-      if (room.isCustomRoom && room.clients.size === 0 && now - room.lastActivity > CUSTOM_ROOM_IDLE_MS) {
+      const hasFutureSchedule = room.scheduledStartAt && new Date(room.scheduledStartAt).getTime() > now;
+      if (room.isCustomRoom && room.clients.size === 0 && !hasFutureSchedule && now - room.lastActivity > CUSTOM_ROOM_IDLE_MS) {
         room.destroy();
         this.rooms.delete(id);
       }
@@ -861,6 +922,7 @@ class RoomManager {
         isLocked: r.isLocked,
         tournamentStatus: r.game.tournamentStatus,
         blindLevel: r.game.blindLevel,
+        scheduledStartAt: r.scheduledStartAt,
         registeredCount: r.registeredPlayers.size,
         isRegistered
       });
@@ -1095,6 +1157,28 @@ const server = http.createServer(async (req, res) => {
     }
     const revoked = await db.revokeInviteCode(data.code);
     return sendJson(res, 200, { success: revoked });
+  }
+
+  // GET /api/admin/users - Danh sách người chơi (chỉ Admin)
+  if (req.method === 'GET' && rawUrl === '/api/admin/users') {
+    const adminUser = await db.verifySession(params.get('userId'), params.get('token'));
+    if (!adminUser || adminUser.role !== 'admin') {
+      return sendJson(res, 403, { success: false, reason: 'Chỉ tài khoản Admin mới có quyền xem danh sách người dùng.' });
+    }
+    const users = await db.listAllUsers(150);
+    return sendJson(res, 200, { success: true, users });
+  }
+
+  // POST /api/admin/reset-password - Admin đổi mật khẩu cho tài khoản khác
+  if (req.method === 'POST' && rawUrl === '/api/admin/reset-password') {
+    const data = await parseJsonBody(req);
+    if (data === null) return sendJson(res, 413, { success: false, reason: 'Dữ liệu quá lớn.' });
+    const adminUser = await db.verifySession(data.userId, data.token);
+    if (!adminUser || adminUser.role !== 'admin') {
+      return sendJson(res, 403, { success: false, reason: 'Chỉ tài khoản Admin mới có quyền đổi mật khẩu người dùng khác.' });
+    }
+    const result = await db.adminResetUserPassword(data.targetUserId, data.newPassword);
+    return sendJson(res, result.success ? 200 : 400, result);
   }
 
   // POST /api/auth/daily-bonus

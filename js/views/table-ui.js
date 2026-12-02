@@ -1141,14 +1141,14 @@ export class TableUI {
         const lockIcon = state.isLocked ? '🔒 ' : '';
         const modeTag = state.shortDeck ? '6+ ' : '';
         this.tourHudBadgeEl.textContent = `${lockIcon}🏆 ${modeTag}LV.${state.blindLevel || 1}`;
-        this.tourHudBadgeEl.title = `Vòng Dealer: ${state.orbitProgress || 0}/${state.orbitTotal || 0} (hết vòng sẽ x2 mù)`;
+        this.tourHudBadgeEl.title = `Dealer di chuyển: ${state.orbitProgress || 0}/${state.orbitTotal || 4} vị trí (đủ 4 sẽ tăng mù)`;
         this.tourHudBadgeEl.style.display = 'inline-flex';
       } else {
         this.tourHudBadgeEl.style.display = 'none';
       }
     }
 
-    // Tournament Pre-Start Waiting Panel (Hỗ trợ đăng ký trước)
+    // Tournament Pre-Start Waiting Panel (Hỗ trợ đăng ký trước, hẹn giờ & chủ phòng đá người chơi)
     if (this.tourWaitingPanel) {
       if (state.isTournament && state.tournamentStatus === 'WAITING_START') {
         const seatedCount = (state.seats || []).filter(Boolean).length;
@@ -1156,18 +1156,38 @@ export class TableUI {
         const totalReady = Math.max(seatedCount, regList.length);
         const maxSeats = (state.seats || []).length;
         const startStack = (state.initialBigBlind || state.bigBlind) * 100;
+        const schedStr = state.scheduledStartAt
+          ? ` • ⏰ Bắt đầu: ${new Date(state.scheduledStartAt).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' })}`
+          : '';
         this.tourWaitingTitle.textContent = state.shortDeck
           ? '🔥 SHORT DECK TOURNAMENT (36 LÁ)'
           : '🏆 GIẢI ĐẤU POKER TOURNAMENT';
         this.tourWaitingMeta.textContent =
-          `Cấp $${startStack.toLocaleString()} chips (100 BB) • Blinds đầu $${state.smallBlind}/$${state.bigBlind} (x2 mỗi vòng Dealer) • Player đã đăng ký chưa vào bàn vẫn được xếp slot!`;
+          `Cấp $${startStack.toLocaleString()} chips (100 BB) • Blinds đầu $${state.smallBlind}/$${state.bigBlind} (Dealer qua 4 vị trí tăng mù: Lv2 +100%, Lv3 +70%, Lv4 +50%, Lv5+ +33%, làm tròn hàng trăm)${schedStr}`;
 
-        const regPills = regList.map((r) =>
-          `<span class="tour-reg-pill ${r.online ? 'is-online' : 'is-offline'}">${escapeHtml(r.avatar || '🤠')} ${escapeHtml(r.username)} ${r.online ? '🟢' : '🕒'}</span>`
-        ).join('');
+        const regPills = regList.map((r) => {
+          const canKick = state.isOwner && r.id !== this.userId;
+          const kickBtn = canKick
+            ? `<button type="button" class="btn-kick-reg" data-uid="${escapeHtml(r.id)}" data-uname="${escapeHtml(r.username)}" title="Đá ${escapeHtml(r.username)} khỏi phòng">✕</button>`
+            : '';
+          return `<span class="tour-reg-pill ${r.online ? 'is-online' : 'is-offline'}">${escapeHtml(r.avatar || '🤠')} ${escapeHtml(r.username)} ${r.online ? '🟢' : '🕒'}${kickBtn}</span>`;
+        }).join('');
         this.tourWaitingCount.innerHTML =
           `<div>Đã đăng ký: <strong>${totalReady} / ${maxSeats}</strong> (${seatedCount} đang trong phòng)</div>` +
           (regPills ? `<div class="tour-reg-list">${regPills}</div>` : '');
+
+        if (state.isOwner && this.onKickPlayer) {
+          this.tourWaitingCount.querySelectorAll('.btn-kick-reg').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const uid = btn.dataset.uid;
+              const uname = btn.dataset.uname || 'người chơi này';
+              if (confirm(`Đá "${uname}" ra khỏi phòng giải đấu?`)) {
+                this.onKickPlayer(uid);
+              }
+            });
+          });
+        }
 
         if (state.isOwner) {
           this.btnStartTournament.style.display = 'inline-flex';
