@@ -1,48 +1,29 @@
-services:
-  mysql:
-    image: mysql:8.0
-    container_name: pokermon-mysql
-    restart: unless-stopped
-    environment:
-      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:-pokermon_root_secret}
-      - MYSQL_DATABASE=${MYSQL_DATABASE:-pokermon}
-      - MYSQL_USER=${MYSQL_USER:-pokermon}
-      - MYSQL_PASSWORD=${MYSQL_PASSWORD:-pokermon_pass_123}
-    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
-    volumes:
-      - mysql_data:/var/lib/mysql
-      - ./sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-pokermon_root_secret}"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
+# ==============================================================================
+# POkermon Production Docker Compose (Amazon RDS for MySQL - No Local MySQL)
+# Usage:
+#   1. cp .env.production.example .env   (fill in your RDS endpoint & credentials)
+#   2. docker compose up -d --build
+# ==============================================================================
 
+services:
   app:
     build:
       context: .
       dockerfile: Dockerfile
+    image: pokermon-app:1.3.0
     container_name: pokermon-app
     restart: unless-stopped
     stop_grace_period: 15s
     mem_limit: 512m
+    env_file:
+      - .env
     environment:
       - PORT=3000
       - NODE_ENV=production
       - NODE_OPTIONS=--max-old-space-size=384
       - DB_DRIVER=mysql
-      - MYSQL_HOST=mysql
-      - MYSQL_PORT=3306
-      - MYSQL_DATABASE=${MYSQL_DATABASE:-pokermon}
-      - MYSQL_USER=${MYSQL_USER:-pokermon}
-      - MYSQL_PASSWORD=${MYSQL_PASSWORD:-pokermon_pass_123}
-      - MYSQL_SSL=false
     expose:
       - "3000"
-    depends_on:
-      mysql:
-        condition: service_healthy
     logging:
       driver: "json-file"
       options:
@@ -53,7 +34,7 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 15s
 
   nginx:
     image: nginx:alpine
@@ -73,6 +54,3 @@ services:
     depends_on:
       app:
         condition: service_healthy
-
-volumes:
-  mysql_data:

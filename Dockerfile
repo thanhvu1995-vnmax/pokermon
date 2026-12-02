@@ -25,6 +25,7 @@ COPY db.js ./
 COPY db-mysql.js ./
 COPY index.html ./
 COPY sql/ ./sql/
+COPY scripts/ ./scripts/
 COPY css/ ./css/
 COPY js/ ./js/
 

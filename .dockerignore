@@ -9,4 +9,6 @@ Dockerfile*
 docker-compose*
 README.md
 docs/
+dist/
 *.log
+*.zip
